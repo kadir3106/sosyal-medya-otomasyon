@@ -50,6 +50,10 @@
 # Test/araç venv'i (çoğaltılabilir; .superpowers içinde kuruluyor)
 .superpowers/
 
+# Pytest artefaktı: `config.BGM_DIR` MagicMock'a patch'lenince bu dizin oluşuyor
+# (98 MB). Kod değil, çalışma çöpü.
+/MagicMock/
+
 
 # Build / runtime
 *.mp4
@@ -61,5 +65,6 @@ dist/
 output/
 .cache/
 .pytest_cache/
+.ruff_cache/
 *.pyc
 .DS_Store
