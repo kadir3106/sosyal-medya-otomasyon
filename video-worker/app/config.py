@@ -221,5 +221,18 @@ class Config:
     DIGEST_HOUR = int(os.environ.get("DIGEST_HOUR", "21"))
     DIGEST_INTERVAL_SECONDS = int(os.environ.get("DIGEST_INTERVAL_SECONDS", "300"))
 
+    # Belirsiz yayın sonucu kurtarma: yalnız salt-okunur platform durum sorgusu.
+    # Yeniden yükleme YOK. Telegram kimlikleri olmadan da çalışır; bildirim atlanır.
+    @property
+    def PUBLISH_RECOVERY_ENABLED(self) -> bool:
+        return os.environ.get("PUBLISH_RECOVERY_ENABLED", "true").lower() == "true"
+
+    PUBLISH_RECOVERY_INTERVAL_SECONDS = int(
+        os.environ.get("PUBLISH_RECOVERY_INTERVAL_SECONDS", "300")
+    )
+    PUBLISH_RECOVERY_MAX_ATTEMPTS = int(
+        os.environ.get("PUBLISH_RECOVERY_MAX_ATTEMPTS", "6")
+    )
+
 
 config = Config()

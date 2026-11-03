@@ -38,6 +38,7 @@ from app.pitch_gen import generate_pitches
 from app.pipeline import generate_video, _generate_video_sync
 from app.publish_log import append_publish_log, build_publish_entry
 from app import publish_quality, publish_status
+from app.publish_recovery import run_recovery_loop
 from app.publishers.linkedin import upload_to_linkedin
 from app.publishers.meta import upload_to_facebook, upload_to_instagram
 from app.publishers.pinterest import upload_to_pinterest
@@ -45,7 +46,7 @@ from app.publishers.threads import upload_to_threads
 from app.publishers.tiktok import upload_to_tiktok
 from app.publishers.x import upload_to_x, upload_video_to_x
 from app.publishers.youtube import upload_to_youtube
-from app.telegram_bot import run_poller, send_pitches_message
+from app.telegram_bot import run_poller, send_message, send_pitches_message
 from app.topics import release_topic, select_next_topic
 from app.trends import fetch_trends
 
@@ -146,6 +147,26 @@ async def _lifespan(app: FastAPI):
         )
     else:
         print("[main] TELEGRAM_BOT_TOKEN/CHAT_ID boş — günlük özet başlatılmadı.", flush=True)
+
+    if config.PUBLISH_RECOVERY_ENABLED:
+        # Telegram yoksa da kurtarma çalışır: operatöre bildirim atlanır, iş
+        # durumu SQLite'ta güncellenir. requests çağrısı event loop'u bloklamasın.
+        notify = None
+        if config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
+            async def notify(message: str) -> None:
+                await asyncio.to_thread(
+                    send_message,
+                    config.TELEGRAM_BOT_TOKEN,
+                    config.TELEGRAM_CHAT_ID,
+                    message,
+                )
+
+        tasks.append(asyncio.create_task(run_recovery_loop(
+            config.MEDIA_DIR,
+            interval_seconds=config.PUBLISH_RECOVERY_INTERVAL_SECONDS,
+            max_attempts=config.PUBLISH_RECOVERY_MAX_ATTEMPTS,
+            notify=notify,
+        )))
 
     yield
 
