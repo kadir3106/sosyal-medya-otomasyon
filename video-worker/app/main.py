@@ -90,6 +90,26 @@ async def _run_catch_up() -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # Etkin çalışma dizini ve eksik zorunlu anahtarlar loglanır: MEDIA_DIR host
+    # ve konteynerde farklı olabiliyor, "hangi dosya nereye yazıldı" sorusu
+    # ancak bu satırla cevaplanıyor. Eksik anahtar uyarıdır, çıkış değil —
+    # görsel kart akışı Telegram olmadan da çalışır.
+    missing = [
+        name
+        for name, val in (
+            ("OPENROUTER_API_KEY", config.OPENROUTER_API_KEY),
+            ("TELEGRAM_BOT_TOKEN", config.TELEGRAM_BOT_TOKEN),
+            ("TELEGRAM_CHAT_ID", config.TELEGRAM_CHAT_ID),
+            ("PEXELS_API_KEY", config.PEXELS_API_KEY),
+        )
+        if not _is_configured(val)
+    ]
+    print(
+        f"[main] MEDIA_DIR={config.MEDIA_DIR} VIDEO_LANG={config.VIDEO_LANG} "
+        f"missing_required={','.join(missing) or '-'}",
+        flush=True,
+    )
+
     # Stage A: explicit pipeline_mode diagnostics — no silent LEGACY_STOCK ambiguity.
     try:
         from app.documentary_v2 import (
