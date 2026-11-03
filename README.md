@@ -45,29 +45,33 @@ n8n arayüzü: http://localhost:5678
 
 ## Sızıntı temizliği
 
-Geçmişte commit edilmiş bir TikTok tarayıcı oturumu ve bir n8n yedek arşivi vardı. **Geçmiş yeniden yazımı tamamlandı** (2026-11-02): 5 yol tüm dallardan çıkarıldı, baseline 15 → 8. Kalan tek iş **döndürme (rotation)** — o panel erişimi gerektirdiği için elle yapılmalı.
+Geçmişte commit edilmiş bir TikTok tarayıcı oturumu ve bir n8n yedek arşivi vardı. **Geçmiş yeniden yazımı tamamlandı** (2026-11-02): 5 yol tüm dallardan çıkarıldı, baseline 15 → 8. **Döndürme kısmen tamamlandı** (ölçüm 2026-11-04): sızan Telegram token'ı iptal (`401`), n8n sahip parolası değişti. Açık kalan: TikTok oturumu (mobil uygulama) ve diskteki yedek kopyaların mühürlenmesi.
 
-Adımlar ve kanıt: [`docs/SIZINTI_TEMIZLIGI.md`](docs/SIZINTI_TEMIZLIGI.md) — Bölüm 2 (döndürme) ❌ bekliyor, Bölüm 3 (silme) ✅ tamam.
+Adımlar ve kanıt: [`docs/SIZINTI_TEMIZLIGI.md`](docs/SIZINTI_TEMIZLIGI.md) — Bölüm 2 (döndürme) ⚠️ kısmi, Bölüm 3 (silme) ✅ tamam. Güncel durum her zaman `python scripts/verify_leak_rotation.py` ile ölçülür.
 
 ## Security note (credential rotation)
 
 `main` previously tracked a Playwright TikTok browser profile under `video-output/tiktok_session/` (1015 files across 2 commits). Those paths are now gitignored, untracked, **and removed from history on every branch** — but **the TikTok session/cookies that lived there are still valid credentials** until you revoke them (log out all sessions) and re-run `scripts/refresh_tiktok_session.py`.
 
-Measured scope of the leak (2026-11-02): the tarball's contents were extracted and opened, not guessed. **`video-output/tiktok_session/`** (1015 files, 2 commits) and **`backups/otomasyon-yedek-2026-09-05.tar.gz`**, which contained a nested `n8n-data.tar` → `database.sqlite` + `database.sqlite-wal` + `config` with the **n8n `encryptionKey` (32 chars)**. A third item, **`.tiktok_pkce.json`** (a PKCE `code_verifier`), and 13 `video-output/tiktok_*.png` screenshots were also in history and were removed in the same pass. `.env` itself was never committed (covered by `.gitignore:2`). History rewrite is **done**; rotation is **not**.
+Measured scope of the leak (2026-11-02): the tarball's contents were extracted and opened, not guessed. **`video-output/tiktok_session/`** (1015 files, 2 commits) and **`backups/otomasyon-yedek-2026-09-05.tar.gz`**, which contained a nested `n8n-data.tar` → `database.sqlite` + `database.sqlite-wal` + `config` with the **n8n `encryptionKey` (32 chars)**. A third item, **`.tiktok_pkce.json`** (a PKCE `code_verifier`), and 13 `video-output/tiktok_*.png` screenshots were also in history and were removed in the same pass. `.env` itself was never committed (covered by `.gitignore:2`). History rewrite is **done**. Rotation is **done for two of three secrets** (Telegram token, n8n password) and **still open for the TikTok session** and the local backup copies.
 
-**The archive is decryptable, and the secrets in it are live.** Both the ciphertext and the key were in the same tarball, so there is no "probably" left: applying n8n's own `CipherAes256CBC` (`Salted__` + 8-byte salt, `EVP_BytesToKey` with MD5, AES-256-CBC) to the stored value yields valid JSON. Three distinct secrets are exposed, all measured:
+**The archive is decryptable.** Both the ciphertext and the key were in the same tarball, so there is no "probably" left: applying n8n's own `CipherAes256CBC` (`Salted__` + 8-byte salt, `EVP_BytesToKey` with MD5, AES-256-CBC) to the stored value yields valid JSON. Three distinct secrets are exposed, all measured:
+
+Re-measured 2026-11-04 (`python scripts/verify_leak_rotation.py`):
 
 | What | Evidence | Still valid? |
 | --- | --- | --- |
-| Telegram bot token (`Telegram - Otomasyon Bot`, `telegramApi`) | decrypts to `{"accessToken": …}` (46 chars), sha256 prefix `772d64de` → bot **`@mkadirmotivasyon_bot`** | **Yes** — `getMe` returns HTTP 200, the bot answers |
-| n8n owner login `admin@local.dev` | `user.password` is bcrypt and **matches the current `N8N_PASSWORD`** in `.env` | **Yes** — unchanged password still opens the instance |
+| Telegram bot token (`Telegram - Otomasyon Bot`, `telegramApi`) | decrypts to `{"accessToken": …}` (46 chars), sha256 prefix `772d64de` → bot **`@mkadirmotivasyon_bot`** | **No — revoked.** `getMe` now returns **HTTP 401** |
+| n8n owner login `admin@local.dev` | `user.password` is bcrypt; archive hash no longer matches `N8N_PASSWORD` | **No — rotated.** Archive hash is stale |
 | TikTok session (`sessionid`, `sid_guard`, …) | 27 `.tiktok.com` cookies, 20 `HttpOnly` | **Yes** — `sessionid` until 2027-03-16, `sid_guard` until 2027-09-12 |
 
-> **The leaked bot is not the production bot.** The token in `.env` has a different sha256 prefix (`e6094742`) and belongs to a **different** bot, `@kadir_shorts_studio_bot` — also live. Only the token from the archive (`772d64de`) needs revoking; **do not rotate `.env`**, that would break the running bot. Two values, two bots, both answering `getMe`.
+> **The leaked bot is not the production bot.** The token in `.env` has a different sha256 prefix (`e6094742`) and belongs to a **different** bot, `@kadir_shorts_studio_bot` — still live. Only the token from the archive (`772d64de`) was revoked; **do not rotate `.env`**, that would break the running bot.
+
+**Open items:** TikTok session (mobile app → *log out of all devices*) and the two local backup copies (bundle + tarball, seal with `scripts/seal_leak_copies.py`). Both are operator decisions; the script only measures. The production bot token in `.env` remains live by design.
 
 You do not have to take any of this on trust: `python scripts/verify_leak_rotation.py` re-derives every claim above from the archive and reports live/dead per secret (exit 0 = nothing live, 1 = still exposed, 2 = not measurable). It prints sha256 prefixes, never secret values. Body of the report is Turkish, matching the rest of `docs/`.
 
-**The three rotation steps cannot be scripted, and that was measured rather than assumed** (`docs/SIZINTI_TEMIZLIGI.md` §2.1c). Telegram: no `api_id`/`api_hash`/`phone`/session-string exists in `.env`, so there is no user session, and the Bot API has no "revoke my own token" method. n8n: it is only defined at `localhost:5678` and the Docker engine is not running here, so there is no UI to change the password in. TikTok: the session **is** live on this machine (profile copied, headless Chromium, no login wall, `sessionid` valid to 2027-03-16), but the web `/setting` page has **no** `log out` / `device` / `password` / `security` / `2fa` section at all — that panel only exists in the mobile app. The script therefore only measures; on failure it prints the panel and the `automatable: NO` verdict per open item.
+**None of the rotation steps can be scripted, and that was measured rather than assumed** (`docs/SIZINTI_TEMIZLIGI.md` §2.1c); they were completed by hand. Telegram: no `api_id`/`api_hash`/`phone`/session-string exists in `.env`, so there is no user session, and the Bot API has no "revoke my own token" method. n8n: it is only defined at `localhost:5678` and the Docker engine is not running here, so there is no UI to change the password in. TikTok: the session **is** live on this machine (profile copied, headless Chromium, no login wall, `sessionid` valid to 2027-03-16), but the web `/setting` page has **no** `log out` / `device` / `password` / `security` / `2fa` section at all — that panel only exists in the mobile app. The script therefore only measures; on failure it prints the panel and the `automatable: NO` verdict per open item.
 
 
 Blast radius is bounded but real: the store holds **exactly one** credential, **0** workflows and **0** variables — an exhaustive scan of all **130** tables found exactly **one** `Salted__` blob, in `credentials_entity.data`. There is no Google, Meta, X or OpenRouter token in there; those in `.env` are unrelated to this archive.

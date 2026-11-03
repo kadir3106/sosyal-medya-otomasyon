@@ -409,6 +409,12 @@ def main(argv: list[str] | None = None) -> int:
     do_all = not only
     env = read_env()
     failures: list[str] = []
+    # Arşiv mühürlenmiş/silinmişse Telegram ve n8n ölçülemez, ama kalan
+    # bölümler (TikTok, diskteki kopyalar) hâlâ ölçülebilir. Erken dönüş
+    # bunları gizliyordu — mühürleme yapıldığında betik hiçbir rapor üretmeden
+    # çıkıyordu (ölçüldü 2026-11-04).
+    not_measurable = False
+    key = creds = user = None
 
     print("=" * 66)
     print("Sızıntı döndürme doğrulaması — ölçüm, tahmin değil")
@@ -419,21 +425,22 @@ def main(argv: list[str] | None = None) -> int:
             key, creds, user = load_n8n_store()
         except (FileNotFoundError, ValueError) as exc:
             print("\n[!] n8n arşivi okunamadı: %s" % exc)
-            print("    (arşiv silinmişse bu beklenir; döndürme zaten yapılmış olabilir)")
-            return 2
+            print("    (mühürlenmiş/silinmişse bu beklenir; "
+                  "Telegram ve n8n parolası ölçülemez)")
+            not_measurable = True
         except RuntimeError as exc:
             print("\n[!] %s" % exc)
             print("    Python 3.13'te `pip install cryptography` yeterli.")
-            return 2
+            not_measurable = True
 
-    if do_all or args.telegram:
+    if key is not None and (do_all or args.telegram):
         print("\n--- Telegram bot token'ı ---")
         lines = check_telegram(key, creds, env)
         print("\n".join(lines))
         if any("HALA GECERLI" in line for line in lines):
             failures.append("telegram")
 
-    if do_all or args.n8n:
+    if key is not None and (do_all or args.n8n):
         print("\n--- n8n sahip parolası ---")
         lines = check_n8n_password(user, env)
         print("\n".join(lines))
@@ -465,6 +472,10 @@ def main(argv: list[str] | None = None) -> int:
         print("\nBetik yalnızca ÖLÇER; döndürme panel işidir. "
               "Her adımdan sonra tekrar çalıştırın.")
         return 1
+    if not_measurable:
+        print("Ölçülemeyen kalem var (arşiv mühürlü/silinmiş). "
+              "Diğer bölümler etkisiz. ✅")
+        return 2
     print("Tüm sızan sırlar etkisiz. ✅")
     return 0
 

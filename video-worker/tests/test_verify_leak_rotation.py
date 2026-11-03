@@ -215,6 +215,7 @@ def test_main_exit_codes(monkeypatch):
 
 
 def test_main_returns_2_when_archive_missing(monkeypatch):
+    """Arşiv yoksa Telegram/n8n ölçülemez -> 2, ve diğer bölümler yine raporlanır."""
     import verify_leak_rotation as mod
 
     def boom():
@@ -222,7 +223,28 @@ def test_main_returns_2_when_archive_missing(monkeypatch):
 
     monkeypatch.setattr(mod, "read_env", lambda: {})
     monkeypatch.setattr(mod, "load_n8n_store", boom)
+    # Disk okunursa test bu makinenin canlı TikTok profiline bağlı kalır.
+    monkeypatch.setattr(mod, "check_tiktok", lambda: ["profil silinmiş"])
+    monkeypatch.setattr(mod, "check_stray_copies", lambda: ["yedek.bundle yok — ✅"])
     assert mod.main([]) == 2
+
+
+def test_archive_missing_still_reports_stray_copies(monkeypatch, capsys):
+    """Mühürleme sonrası erken dönüş, diskteki kopyalar raporunu gizlememeli."""
+    import verify_leak_rotation as mod
+
+    def boom():
+        raise FileNotFoundError("arşiv yok")
+
+    monkeypatch.setattr(mod, "read_env", lambda: {})
+    monkeypatch.setattr(mod, "load_n8n_store", boom)
+    monkeypatch.setattr(mod, "check_tiktok", lambda: ["profil silinmiş"])
+    monkeypatch.setattr(mod, "check_stray_copies",
+                        lambda: ["yedek.bundle MÜHÜRLÜ (1.0 MB) — ✅ sır okunamaz"])
+    mod.main([])
+    out = capsys.readouterr().out
+    assert "Disk üzerindeki yedek kopyaları" in out
+    assert "MÜHÜRLÜ" in out
 
 
 def test_failure_output_names_panel_and_says_not_automatable(monkeypatch, capsys):

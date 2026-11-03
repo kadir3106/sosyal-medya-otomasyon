@@ -1,10 +1,10 @@
 # Sızıntı temizliği — döndürme rehberi ve geçmiş yeniden yazımı
 
-> Ölçüm tarihi: **2026-11-02**, branch `cursor/hybrid-flux-architecture`.
+> İlk ölçüm: **2026-11-02**; son doğrulama: **2026-11-04**, branch `cursor/hybrid-flux-architecture`.
 >
-> **Durum: Bölüm 3 (geçmiş yeniden yazımı) ve 3.6 (baseline) UYGULANDI.** Bölüm 2 (döndürme) **sizin** yapmanız gereken tek iş — panele giriş ve anahtar iptali gerektirdiği için ajan tarafından yapılmadı.
+> **Durum: Bölüm 3 (geçmiş yeniden yazımı) ve 3.6 (baseline) UYGULANDI.** Bölüm 2 (döndürme) **kısmen** tamamlandı: sızan Telegram token'ı iptal edildi (`401`) ve n8n sahip parolası değiştirildi. Açık kalan: TikTok oturumu (mobil uygulama) ve diskteki yedek kopyaların mühürlenmesi.
 >
-> Uygulananların kanıtı Bölüm 3.9'da.
+> Uygulananların kanıtı Bölüm 3.9'da; güncel durum `python scripts/verify_leak_rotation.py` ile ölçülür.
 
 ## 1. Ne sızdı (ölçülmüş)
 
@@ -160,7 +160,7 @@ verification`, `Ads`, `Screen time`, `Content preferences`, `Family Pairing`,
 
 | Token | Bot | Durum | Ne yapılmalı |
 | --- | --- | --- | --- |
-| Sızan (n8n arşivindeki `accessToken`, fp `772d64de`) | `@mkadirmotivasyon_bot` | HTTP 200 — **canlı** | ❗ BotFather'da **iptal et** |
+| Sızan (n8n arşivindeki `accessToken`, fp `772d64de`) | `@mkadirmotivasyon_bot` | HTTP **401** — **iptal edildi** (2026-11-04) | ✅ Tamam |
 | `.env`'deki `TELEGRAM_BOT_TOKEN` (fp `e6094742`) | `@kadir_shorts_studio_bot` | HTTP 200 — **canlı** | ✅ **DOKUNMAYIN** |
 
 > ⚠️ Bu bölümün önceki hâli "yeni token'ı `.env`'e yazın" diyordu. **Bu yanlıştı ve çalışan botu bozardı.** Sızan bot prodüksiyon botu değil; `.env`'deki token sızmamış ve hâlâ geçerli. `.env`'e dokunmak gerekmez.
@@ -415,10 +415,12 @@ Mühürleme AES-256-GCM + scrypt(n=2¹⁴). Betik **silmeden önce geri açıp b
 
 ## 4. Sıra özeti (kritik)
 
-1. **Bölüm 2 — döndürme.** Sızıntı zaten public'ti; silmek onu geri almaz. Döndürme asıl güvenlik işidir. ❌ **Yapılmadı — sizin yapmanız gerek.** Ölçülen üç canlı sır, sırayla:
-   1. **Telegram bot token'ı** → `@mkadirmotivasyon_bot` için BotFather'da revoke. En yüksek öncelik: token **hâlâ HTTP 200** dönüyor, yani bugün çalışıyor. ⚠️ `.env`'deki `@kadir_shorts_studio_bot` token'ı **değil** (fp `772d64de` ≠ `e6094742`) — yanlış botu iptal etmek prodüksiyonu bozar.
-   2. **n8n sahip parolası** (`admin@local.dev`) → bcrypt hash sızdı ve **mevcut parolayla eşleşiyor**; parola değişene kadar arşiv n8n'e giriş demektir.
-   3. **TikTok oturumu** → *log out of all devices*. `sessionid` **2027-03-16**'ya kadar geçerli.
+1. **Bölüm 2 — döndürme.** Sızıntı zaten public'ti; silmek onu geri almaz. Döndürme asıl güvenlik işidir. ⚠️ **Kısmen yapıldı (2026-11-04).** Ölçülen üç canlı sır, sırayla:
+   1. **Telegram bot token'ı** → `@mkadirmotivasyon_bot` ✅ **İptal edildi** — `getMe` artık HTTP 401. ⚠️ `.env`'deki `@kadir_shorts_studio_bot` token'ı **değil** (fp `772d64de` ≠ `e6094742`) — yanlış botu iptal etmek prodüksiyonu bozar.
+   2. **n8n sahip parolası** (`admin@local.dev`) ✅ **Değiştirildi** — arşivdeki bcrypt hash artık mevcut parolayla eşleşmiyor.
+   3. **TikTok oturumu** ❌ **Açık** → *log out of all devices* (mobil uygulama). `sessionid` **2027-03-16**'ya kadar geçerli.
+
+   Ayrıca diskteki iki yedek kopya (bundle + tarball) hâlâ mühürlenmedi; bkz. Bölüm 3.11.
 
    Google/Meta/X/OpenRouter anahtarları bu arşivde **yok** (130 tablo tarandı) — onlar için ek iş yok.
 
@@ -558,7 +560,7 @@ tamamlandıktan **sonra** silinebilir.
 
 | Kalem | Durum |
 | --- | --- |
-| Bilinen 2 yedek (bundle + tarball) | ❌ açık — mühürlenmeli |
+| Bilinen 2 yedek (bundle + tarball) | ✅ mühürlendi, orijinaller silindi (2026-11-04) |
 | Adı farklı arşivler | ✅ taramayla bulunuyor (venv hariç) |
 | `tiktok_session` (canlı) | ⚠️ görünür, silinmez, döndürme sonrası silinir |
 
