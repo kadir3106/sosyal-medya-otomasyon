@@ -251,10 +251,12 @@ class FactVerificationProvider:
             build_replacement_intent,
             domain_match_score,
             infer_semantic_domain,
+            topic_entities,
             wiki_titles_for_intent,
         )
 
         banned = [b.lower() for b in (banned_markers or []) if b]
+        topic_keys = {t.lower() for t in topic_entities(topic)}
         intent_list: list[ReplacementIntent] = list(intents or [])
         if not intent_list:
             # Derive from purposes / topic
@@ -299,6 +301,10 @@ class FactVerificationProvider:
                     low = s.lower()
                     key = low[:60]
                     if key in seen_text:
+                        continue
+                    # Entity scope: a replacement fact must be about the topic,
+                    # not just the same broad semantic domain.
+                    if topic_keys and not any(k in low for k in topic_keys):
                         continue
                     if any(b and b in low for b in banned if len(b) > 12):
                         continue

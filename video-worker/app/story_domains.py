@@ -48,6 +48,47 @@ class ReplacementIntent:
         return asdict(self)
 
 
+_TOPIC_NOISE = frozenset(
+    {
+        "the", "a", "an", "how", "why", "what", "when", "who", "whom", "this",
+        "that", "these", "those", "secret", "hidden", "true", "real", "actually",
+        "every", "single", "legendary", "and", "or", "of", "in", "on", "for",
+        "with", "by", "to", "is", "are", "was", "were", "be", "year", "years",
+    }
+)
+
+
+def topic_entities(topic: str, *, max_entities: int = 6) -> list[str]:
+    """Proper-noun-ish entities from the topic, in order, deduped.
+
+    Used to scope replacement-fact retrieval. Without this, every unknown topic
+    inherited the hardcoded Rolex/Wilsdorf titles (measured: a Costco topic got
+    four Rolex facts and still passed the consistency gate).
+    """
+    text = topic or ""
+    candidates = re.findall(r"\$?\d[\d.,]*|[A-Z][A-Za-z0-9&'\-]+", text)
+    out: list[str] = []
+    seen: set[str] = set()
+    for cand in candidates:
+        key = cand.strip().lower()
+        if len(key) < 3 or key in _TOPIC_NOISE or key in seen:
+            continue
+        seen.add(key)
+        out.append(cand.strip())
+        if len(out) >= max_entities:
+            break
+    return out
+
+
+def topic_tokens(topic: str) -> set[str]:
+    """Lowercase significant tokens of the topic for entity-overlap checks."""
+    return {
+        w
+        for w in re.findall(r"[a-z0-9$.]+", (topic or "").lower())
+        if len(w) >= 4 and w not in _TOPIC_NOISE
+    }
+
+
 def infer_semantic_domain(text: str, *, topic: str = "") -> str:
     low = f"{text or ''} {topic or ''}".lower()
     if re.search(r"\b(own|owned|ownership|shareholder|foundation|trust|100%|fully owned)\b", low):
@@ -139,47 +180,32 @@ def domain_match_score(candidate_text: str, intent: ReplacementIntent) -> float:
 
 
 def wiki_titles_for_intent(intent: ReplacementIntent, topic: str = "") -> list[str]:
-    """Query-intent scoped Wikipedia titles — never Daytona for ownership."""
-    titles: list[str] = []
-    ents = list(intent.primary_entities)
-    tlow = (topic or "").lower()
+    """Query-intent scoped Wikipedia titles — never Daytona for ownership.
+
+    Titles come from the *topic's* entities. The Rolex/Wilsdorf titles are only
+    used when the topic itself is about Rolex/Wilsdorf; otherwise retrieval is
+    skipped (empty list) so no unrelated facts are injected. Previously these
+    three titles were returned for every ownership/corporate_structure intent,
+    which is how a Costco script ended up about the Hans Wilsdorf Foundation.
+    """
     domain = intent.semantic_domain
+    ent_text = " ".join(intent.primary_entities or []).lower()
+    tlow = f"{(topic or '').lower()} {ent_text}"
+    rolex_topic = "rolex" in tlow or "wilsdorf" in tlow
 
-    if domain in {"ownership", "governance", "corporate_structure", "legal", "finance"}:
-        titles.extend(
-            [
-                "Hans Wilsdorf Foundation",
-                "Hans Wilsdorf",
-            ]
-        )
-        # Prefer entity pages that are NOT product-model articles
-        for e in ents:
-            el = (e or "").lower()
-            if e and "daytona" not in el and "cosmograph" not in el and el != "rolex":
-                titles.insert(0, e)
-        # Rolex main page is product-heavy — only as last resort after foundation
+    titles: list[str] = []
+    if rolex_topic:
+        titles.extend(["Hans Wilsdorf Foundation", "Hans Wilsdorf"])
+
+    # Topic/entity pages first. Primary entities from the intent, then the topic.
+    for e in list(intent.primary_entities or []) + topic_entities(topic):
+        titles.insert(0, e)
+
+    if rolex_topic:
+        # Rolex main page is product-heavy — only as last resort after foundation.
         titles.append("Rolex")
-    elif domain in {"founder_history", "person"}:
-        titles.extend(["Hans Wilsdorf", "Hans Wilsdorf Foundation"])
-    elif domain == "location":
-        titles.extend(["Geneva", "Switzerland", "Rolex"])
-    else:
-        # Generic: brand from topic, not product pages
-        brand = next(
-            (
-                w
-                for w in re.findall(r"[A-Za-z][A-Za-z\-]+", topic or "")
-                if w[:1].isupper() and w.lower() not in {"the", "how", "secret"}
-            ),
-            "",
-        )
-        if brand and brand.lower() not in {"daytona", "cosmograph"}:
-            titles.append(brand)
-
-    if "foundation" in tlow or "wilsdorf" in tlow or "ownership" in tlow:
-        titles = ["Hans Wilsdorf Foundation", "Hans Wilsdorf"] + [
-            t for t in titles if t not in {"Hans Wilsdorf Foundation", "Hans Wilsdorf"}
-        ]
+    elif domain in {"location", "founder_history", "person"} and not titles:
+        titles.extend(topic_entities(topic))
 
     # Dedup
     seen: set[str] = set()
@@ -224,6 +250,23 @@ def evaluate_story_consistency(
         reasons.append("SEMANTIC_DOMAIN_DRIFT")
         drifts.append({"from": topic_domain, "to": final_domain, "where": "final_script"})
 
+    # Entity gate: domain labels are coarse, so a Costco script about Rolex
+    # passed as "corporate_structure". The final script must share at least one
+    # significant token with the topic, otherwise the story is about something
+    # else — fail closed rather than publish off-topic facts.
+    t_tokens = topic_tokens(topic)
+    f_tokens = set(re.findall(r"[a-z0-9$.]+", (final_script or "").lower()))
+    if t_tokens and final_script and not (t_tokens & f_tokens):
+        reasons.append("TOPIC_ENTITY_DRIFT")
+        drifts.append(
+            {
+                "from": topic,
+                "to": (final_script or "")[:120],
+                "where": "final_script_entity",
+                "missing_tokens": sorted(t_tokens)[:6],
+            }
+        )
+
     for fact in replacement_research or []:
         intent_domain = str(fact.get("semantic_domain") or topic_domain)
         text = str(fact.get("text") or "")
@@ -260,7 +303,7 @@ def evaluate_story_consistency(
             drifts.append({"from": "ownership", "to": "manufacturing", "where": "arc_collapse"})
 
     reasons = list(dict.fromkeys(reasons))
-    if "SEMANTIC_DOMAIN_DRIFT" in reasons and drifts:
+    if ("SEMANTIC_DOMAIN_DRIFT" in reasons or "TOPIC_ENTITY_DRIFT" in reasons) and drifts:
         status = "FAIL"
     elif reasons:
         status = "REVIEW_REQUIRED"

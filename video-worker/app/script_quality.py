@@ -745,9 +745,11 @@ def refine_script(
         review_required = True
         story_flags.append("semantic_domain_drift")
         # Strip drifted manufacturing/product sentences from final when topic is ownership
-        from app.story_domains import infer_semantic_domain
+        from app.story_domains import infer_semantic_domain, topic_tokens
 
         topic_dom = infer_semantic_domain(topic + " " + raw[:200], topic=topic)
+        topic_tok = topic_tokens(topic)
+        entity_drift = "TOPIC_ENTITY_DRIFT" in consistency.reasons
         if topic_dom in {
             "ownership",
             "governance",
@@ -761,6 +763,12 @@ def refine_script(
                 s = sent.strip()
                 if not s:
                     continue
+                # Off-topic entity subset: drop sentences that never mention the
+                # actual subject (this is the Costco→Rolex failure mode).
+                if entity_drift and topic_tok:
+                    sent_tok = set(re.findall(r"[a-z0-9$.]+", s.lower()))
+                    if not (topic_tok & sent_tok):
+                        continue
                 d = infer_semantic_domain(s, topic=topic)
                 if d in {"manufacturing", "product"} and "foundation" not in s.lower():
                     continue

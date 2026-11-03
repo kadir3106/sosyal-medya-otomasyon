@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -138,14 +139,23 @@ def _safe_file_sha256(path: str | None) -> str | None:
 
 
 def _extract_hook(script: str, max_words: int = 12) -> str:
-    """First sentence (or first N words) for Telegram QA / job telemetry."""
+    """First sentence (or first N words) for Telegram QA / job telemetry.
+
+    Sentence splits must not treat abbreviations like "J.S." as the hook — a
+    one-word fragment is glued to the next sentence before stopping.
+    """
     text = " ".join((script or "").split())
     if not text:
         return ""
-    for sep in (". ", "! ", "? ", ".\n", "!\n", "?\n"):
-        if sep in text:
-            text = text.split(sep, 1)[0].rstrip(".!?") + sep.strip()
-            break
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text) if p.strip()]
+    first = ""
+    for i, cand in enumerate(parts):
+        first = f"{first} {cand}".strip() if first else cand
+        # "J.S." / "U.S." etc: too short to be the hook sentence on its own.
+        if len(cand.split()) < 2 and not cand.endswith(("!", "?")) and i < len(parts) - 1:
+            continue
+        break
+    text = first or text
     words = text.split()
     if len(words) > max_words:
         return " ".join(words[:max_words]) + "…"

@@ -345,3 +345,85 @@ def test_pending_approval_unchanged():
     src = inspect.getsource(pipeline._generate_video_sync)
     assert "awaiting_approval" in src
     assert "write_pending_mirror" in src
+
+
+COSTCO_TOPIC = (
+    "The Costco Hot Dog Rule: The legendary threat that kept the price "
+    "at $1.50 for 40 years"
+)
+ROLEX_SCRIPT = (
+    "The Hans Wilsdorf Foundation is a private Swiss foundation. "
+    "It is the sole owner of the watchmaking group Rolex."
+)
+
+
+def test_wiki_titles_are_topic_scoped_not_hardcoded_rolex():
+    from app.story_domains import wiki_titles_for_intent
+
+    intent = build_replacement_intent(
+        claim_id="c1", text=COSTCO_TOPIC, topic=COSTCO_TOPIC
+    )
+    titles = [t.lower() for t in wiki_titles_for_intent(intent, topic=COSTCO_TOPIC)]
+    assert not any("wilsdorf" in t or t == "rolex" for t in titles)
+    assert any("costco" in t for t in titles)
+
+
+def test_rolex_topic_still_retrieves_rolex_titles():
+    from app.story_domains import wiki_titles_for_intent
+
+    topic = "The Rolex Foundation Secret: owned by a private Swiss trust"
+    intent = build_replacement_intent(claim_id="c1", text=topic, topic=topic)
+    titles = " ".join(wiki_titles_for_intent(intent, topic=topic)).lower()
+    assert "wilsdorf" in titles
+    assert "rolex" in titles
+
+
+def test_story_consistency_fails_on_topic_entity_drift():
+    result = evaluate_story_consistency(
+        topic=COSTCO_TOPIC,
+        raw_script="Costco kept the hot dog price at $1.50 for forty years.",
+        final_script=ROLEX_SCRIPT,
+    )
+    assert result.status == "FAIL"
+    assert "TOPIC_ENTITY_DRIFT" in result.reasons
+
+
+def test_story_consistency_passes_when_topic_entity_present():
+    result = evaluate_story_consistency(
+        topic=COSTCO_TOPIC,
+        raw_script="Costco kept the hot dog price at $1.50 for forty years.",
+        final_script=(
+            "Costco has held the hot dog price at $1.50 since 1985. "
+            "The rule survives every leadership change."
+        ),
+    )
+    assert result.status == "PASS"
+
+
+def test_extract_hook_does_not_split_abbreviation():
+    from app.pipeline import _extract_hook
+
+    hook = _extract_hook(
+        "J.S. Riley threatened to kill executives if the price rose. He forced Congress."
+    )
+    assert hook.startswith("J.S. Riley threatened")
+
+
+def test_replacement_facts_reject_off_topic_entities():
+    """Defense in depth: even if retrieval returns Rolex text, the fact filter
+    drops it because no topic entity appears in the sentence."""
+    from app.fact_verify import FactVerificationProvider
+
+    provider = FactVerificationProvider()
+    provider._wikipedia_evidence = lambda title: {
+        "title": title,
+        "extract": ROLEX_SCRIPT,
+        "url": "https://example.invalid/rolex",
+    }
+    intent = build_replacement_intent(
+        claim_id="c1", text=COSTCO_TOPIC, topic=COSTCO_TOPIC
+    )
+    facts = provider.research_replacement_facts(COSTCO_TOPIC, intents=[intent])
+    assert facts == []
+
+
