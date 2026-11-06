@@ -8,6 +8,10 @@ from app.publishers.youtube import get_access_token as get_youtube_access_token
 
 YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
 GRAPH_API_BASE = "https://graph.facebook.com/v19.0"
+X_TWEET_URL = "https://api.x.com/2/tweets/{tweet_id}"
+LINKEDIN_SHARE_STATS_URL = (
+    "https://api.linkedin.com/rest/organizationalEntityShareStatistics"
+)
 
 # Ham metrik alanları platforma göre değişiyor; hangi alanların "ölçüm" sayıldığı
 # burada tutuluyor ki deftere boş satır yazılmasın.
@@ -19,6 +23,9 @@ def build_weekly_report(
     youtube_creds: dict,
     meta_creds: dict,
     media_dir: str | None = None,
+    x_creds: dict | None = None,
+    linkedin_creds: dict | None = None,
+    pinterest_creds: dict | None = None,
 ) -> str:
     since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
     entries = load_recent_entries(log_path, since_iso=since)
@@ -78,6 +85,9 @@ def build_weekly_report(
 
         tiktok = platforms.get("tiktok")
         if tiktok and tiktok.get("status") == "success":
+            # TikTok yayın API'si `publish_id` döndürür; video istatistiği için
+            # ayrı ve audited bir `video.list`/analytics kapsamı gerekir. Bu
+            # kurulumda yok — uydurmak yerine açıkça söyleniyor.
             lines.append(
                 f"  TikTok: {tiktok.get('privacy_level')} — istatistik için "
                 "TikTok uygulamasını kontrol edin (Query API audit sonrası eklenecek)"
@@ -85,14 +95,49 @@ def build_weekly_report(
 
         x = platforms.get("x")
         if x and x.get("status") == "success":
-            lines.append(
-                f"  X: {x.get('url', '—')} — {x.get('tweet_id', '—')} tweet"
+            stats = _try_platform_stats(
+                ledger_dir, _common, "x", x.get("tweet_id"), 
+                _fetch_x_stats, x_creds,
             )
+            if stats:
+                lines.append(
+                    f"  X: {stats.get('views', '?')} views, "
+                    f"{stats.get('likes', '?')} likes, {stats.get('comments', '?')} replies"
+                )
+            else:
+                lines.append(f"  X: {x.get('url', '?')} — {x.get('tweet_id', '?')} tweet")
+
         linkedin = platforms.get("linkedin")
         if linkedin and linkedin.get("status") == "success":
-            lines.append(
-                f"  LinkedIn: {linkedin.get('post_id', '—')} — Professionel içeriği"
+            stats = _try_platform_stats(
+                ledger_dir, _common, "linkedin", linkedin.get("post_id"), 
+                _fetch_linkedin_stats, linkedin_creds,
             )
+            if stats:
+                lines.append(
+                    f"  LinkedIn: {stats.get('views', '?')} impressions, "
+                    f"{stats.get('likes', '?')} likes, {stats.get('comments', '?')} comments"
+                )
+            else:
+                lines.append(
+                    f"  LinkedIn: {linkedin.get('post_id', '?')} — Profesyonel içerik"
+                )
+
+        pinterest = platforms.get("pinterest")
+        if pinterest and pinterest.get("status") == "success":
+            stats = _try_platform_stats(
+                ledger_dir, _common, "pinterest", pinterest.get("pin_id"),
+                _fetch_pinterest_stats, pinterest_creds,
+            )
+            if stats:
+                lines.append(
+                    f"  Pinterest: {stats.get('views', '?')} views, "
+                    f"{stats.get('saved', '?')} saves"
+                )
+            else:
+                lines.append(
+                    f"  Pinterest: {pinterest.get('pin_id', '?')} ? video pin"
+                )
 
         lines.append("")
 
@@ -119,7 +164,32 @@ def _persist(
         pass
 
 
+def _try_platform_stats(
+    media_dir: str,
+    common: dict,
+    platform: str,
+    identity,
+    fetcher,
+    creds: dict | None,
+) -> dict:
+    """Kimlik + kimlik bilgisi varsa metrikleri çeker ve deftere yazar; yoksa {}.
+
+    Raporu asla düşürmez: bir platformun analitik kapsamı yoksa (ör. LinkedIn
+    kuruluş sayfası yerine kişisel profil) satır "veri yok" olarak kalır.
+    """
+    if not identity or not creds:
+        return {}
+    try:
+        stats = fetcher(str(identity), creds)
+    except Exception:
+        return {}
+    if stats:
+        _persist(media_dir, common, platform, stats)
+    return stats or {}
+
+
 def _fetch_youtube_stats(video_id: str, creds: dict) -> dict:
+
     access_token = get_youtube_access_token(
         creds["client_id"], creds["client_secret"], creds["refresh_token"]
     )
@@ -167,3 +237,146 @@ def _fetch_facebook_stats(video_id: str, creds: dict) -> dict:
     )
     response.raise_for_status()
     return response.json()
+
+
+def _fetch_x_stats(tweet_id: str, creds: dict) -> dict:
+    """X: tweet `public_metrics` (owner/app token ile impression dahil).
+
+    Not: `impression_count` yalnızca tweet sahibinin kimliğiyle döner; farklı
+    bir token 0/eksik verirse satır yine de diğer metriklerle yazılır.
+    """
+    from app.publishers.x import _get_access_token
+
+    access_token = _get_access_token(
+        creds["client_id"], creds["client_secret"], creds["refresh_token"]
+    )
+    response = session.get(
+        X_TWEET_URL.format(tweet_id=tweet_id),
+        params={"tweet.fields": "public_metrics"},
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    metrics = (response.json().get("data") or {}).get("public_metrics") or {}
+    if not metrics:
+        return {}
+    return {
+        "views": metrics.get("impression_count", "0"),
+        "likes": metrics.get("like_count", "0"),
+        "comments": metrics.get("reply_count", "0"),
+        "shares": metrics.get("retweet_count", "0"),
+        "saved": metrics.get("bookmark_count", "0"),
+    }
+
+
+def _linkedin_share_urn(post_id: str) -> str:
+    """Post URN'ini istatistik API'sinin beklediği share URN'ine çevirir.
+
+    `urn:li:ugcPost:<id>` ve `urn:li:share:<id>` aynı sayısal kimliği paylaşır;
+    istatistik ucu paylaşım (share) URN'i ister.
+    """
+    if post_id.startswith("urn:li:share:"):
+        return post_id
+    if post_id.startswith("urn:li:ugcPost:"):
+        return f"urn:li:share:{post_id.rsplit(':', 1)[-1]}"
+    return post_id
+
+
+def _fetch_linkedin_stats(post_id: str, creds: dict) -> dict:
+    """LinkedIn: `organizationalEntityShareStatistics` (kuruluş veya kişi URN).
+
+    `r_organization_social` (kuruluş) veya `r_member_social` (kişi) kapsamı
+    gerekir. Kapsam yoksa API 403 döner ve çağıran "veri yok" satırı yazar.
+    """
+    from app.publishers.linkedin import _get_access_token
+
+    author_urn = str(creds.get("author_urn") or "")
+    if not author_urn:
+        return {}
+    access_token = _get_access_token(
+        creds["client_id"], creds["client_secret"], creds["refresh_token"]
+    )
+    response = session.get(
+        LINKEDIN_SHARE_STATS_URL,
+        params={
+            "q": "organizationalEntity",
+            "organizationalEntity": author_urn,
+            "shares": f"List({_linkedin_share_urn(post_id)})",
+        },
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "LinkedIn-Version": "202409",
+        },
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json() or {}
+    elements = payload.get("elements") or []
+    if not elements:
+        return {}
+    totals = elements[0].get("totalShareStatistics") or {}
+    if not totals:
+        return {}
+    return {
+        "views": totals.get("impressionCount", "0"),
+        "likes": totals.get("likeCount", "0"),
+        "comments": totals.get("commentCount", "0"),
+        "shares": totals.get("shareCount", "0"),
+    }
+
+
+PINTEREST_PIN_ANALYTICS_URL = "https://api.pinterest.com/v5/pins/{pin_id}/analytics"
+_PINTEREST_METRIC_TYPES = "IMPRESSION,SAVE,PIN_CLICK,OUTBOUND_CLICK,VIDEO_MRC_VIEW"
+
+
+def _fetch_pinterest_stats(pin_id: str, creds: dict) -> dict:
+    """Pinterest: pin analytics (son 7 g?n, g?nl?k metrikler toplan?r).
+
+    `pins:read` (ve analitik) kapsam? gerekir. Video pin'lerde ger?ek izlenme
+    `VIDEO_MRC_VIEW` alan?ndad?r; yoksa g?sterim (IMPRESSION) kullan?l?r.
+    """
+    from app.publishers.pinterest import _get_access_token
+
+    access_token = _get_access_token(
+        creds["client_id"], creds["client_secret"], creds["refresh_token"]
+    )
+    end = datetime.now(timezone.utc).date()
+    start = end - timedelta(days=7)
+    response = session.get(
+        PINTEREST_PIN_ANALYTICS_URL.format(pin_id=pin_id),
+        params={
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "metric_types": _PINTEREST_METRIC_TYPES,
+        },
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json() or {}
+    bucket = payload.get("all") or {}
+    daily = bucket.get("daily_metrics") or []
+    totals: dict[str, int] = {}
+    for day in daily:
+        # API s?r?mleri aras?nda g?nl?k metrikler ya do?rudan g?n nesnesinde
+        # ya da `metrics` alt?nda geliyor; ikisini de kabul et.
+        metrics = (day or {}).get("metrics") if isinstance(day, dict) else None
+        source = metrics if isinstance(metrics, dict) else (day or {})
+        for key, value in source.items():
+            if isinstance(value, (int, float)):
+                totals[key] = totals.get(key, 0) + int(value)
+    if not totals:
+        summary = bucket.get("summary_metrics")
+        if isinstance(summary, dict):
+            totals = {
+                k: int(v) for k, v in summary.items() if isinstance(v, (int, float))
+            }
+    if not totals:
+        return {}
+    views = totals.get("VIDEO_MRC_VIEW") or totals.get("IMPRESSION")
+    return {
+        "views": views if views is not None else 0,
+        "saved": totals.get("SAVE", 0),
+        "shares": totals.get("OUTBOUND_CLICK", 0),
+        "impressions": totals.get("IMPRESSION", 0),
+    }

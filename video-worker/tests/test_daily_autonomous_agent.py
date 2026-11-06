@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import sys
 import types
 from pathlib import Path
@@ -718,5 +719,22 @@ def test_scheduler_does_not_run_before_target_time(monkeypatch):
         agent.run_scheduler_loop(target_hour=18, target_minute=30)
 
     assert attempts["n"] == 0
+
+
+def test_publish_writes_analytics_log_with_topic_and_hook(isolated, monkeypatch):
+    monkeypatch.setenv("ALLOW_AUTONOMOUS_PUBLISH", "true")
+    with patch(
+        "app.channel_growth.analyze_channel_growth", side_effect=RuntimeError("yok")
+    ), patch.object(agent, "generate_video", return_value=FAKE_RESULT):
+        result = _run()
+
+    assert result is not None
+    log_path = isolated["tmp_path"] / "published_log.json"
+    entries = json.loads(log_path.read_text(encoding="utf-8"))
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["topic"] == TOPIC
+    assert entry["hook"] == FAKE_RESULT["pinned_comment"]
+    assert entry["platforms"]["youtube"]["video_id"] == "vid1"
 
 

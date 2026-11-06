@@ -29,6 +29,8 @@ def build_publish_entry(
     results: list[dict],
     approved_sha256: str = "",
     published_at: str | None = None,
+    topic: str = "",
+    hook: str = "",
 ) -> dict:
     """Yayın kaydının tek şeması — yayın ile üretim işini birleştirir.
 
@@ -47,8 +49,12 @@ def build_publish_entry(
         "job_id": job_id,
         "title": title,
         "kind": kind,
+        "topic": topic or "",
+        "hook": hook or "",
         "approved_sha256": approved_sha256 or "",
-        "platforms": {r["platform"]: r for r in results},
+        "platforms": {
+            r.get("platform"): r for r in results if isinstance(r, dict) and r.get("platform")
+        },
     }
 
 

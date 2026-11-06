@@ -30,6 +30,32 @@ from app.telegram_bot import send_message
 from app.topics import release_topic, select_next_topic
 
 
+def record_publish_results(
+    media_dir,
+    *,
+    job_id: str,
+    topic: str,
+    title: str,
+    hook: str,
+    results: list[tuple[str, dict]],
+) -> None:
+    from app.publish_log import append_publish_log, build_publish_entry
+
+    normalized = []
+    for platform, res in results:
+        if isinstance(res, dict):
+            normalized.append({**res, "platform": res.get("platform") or platform})
+    entry = build_publish_entry(
+        job_id=job_id,
+        title=title,
+        kind="video",
+        results=normalized,
+        topic=topic,
+        hook=hook,
+    )
+    append_publish_log(str(Path(media_dir) / "published_log.json"), entry)
+
+
 async def execute_daily_run(use_trend: bool = False, director_mode: bool = False):
     """Bir üretim+yayın turu.
 
@@ -186,6 +212,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
     # 2. Çoklu Platform Yayınlama (YouTube Shorts öncelikli)
     print("\n📺 [2/3] Sosyal Medya Kanallarına Yayınlanıyor...")
     platforms_status = []
+    publish_results: list[tuple[str, dict]] = []
     
     # YouTube Shorts (Ana Kanal - Sinematik Hollywood formatı)
     yt_res = upload_to_youtube(
@@ -202,6 +229,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
     )
     video_id = yt_res.get("video_id")
     video_url = yt_res.get("url") or f"https://youtube.com/shorts/{video_id}"
+    publish_results.append(("youtube", yt_res))
     print(f"✅ YouTube Yanıtı: {yt_res.get('status')} | URL: {video_url}")
     platforms_status.append(f"🔴 *YouTube Shorts:* {'Yayında (Public) ✅' if yt_res.get('status') == 'success' else 'Hata ❌'}\n   🔗 {video_url}")
     
@@ -216,6 +244,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 page_access_token=config.META_PAGE_ACCESS_TOKEN,
                 tunnel_log_path=config.TUNNEL_LOG_PATH,
             )
+            publish_results.append(("instagram", ig_res))
             if ig_res.get("status") == "success":
                 print(f"✅ Instagram Reels: Yayında (ID: {ig_res.get('media_id')})")
                 platforms_status.append(f"📸 *Instagram Reels:* Yayında ✅")
@@ -235,6 +264,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 page_id=config.META_PAGE_ID,
                 page_access_token=config.META_PAGE_ACCESS_TOKEN,
             )
+            publish_results.append(("facebook", fb_res))
             if fb_res.get("status") == "success":
                 print(f"✅ Facebook Reels: Yayında (ID: {fb_res.get('video_id')})")
                 platforms_status.append(f"📘 *Facebook Reels:* Yayında ✅")
@@ -261,6 +291,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 token_path=str(tiktok_token_path),
                 audited=config.TIKTOK_AUDITED,
             )
+            publish_results.append(("tiktok", tt_res))
             if tt_res.get("status") == "success":
                 print(f"✅ TikTok (API): Yayında")
                 platforms_status.append(f"🎵 *TikTok:* Yayında ✅")
@@ -307,6 +338,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                         tags=tags,
                         headless=True,
                     )
+                    publish_results.append(("tiktok", tb_res))
                     if tb_res.get("status") == "success":
                         print(f"✅ TikTok (Web): Yayında")
                         platforms_status.append(f"🎵 *TikTok:* Yayında (Web) ✅")
@@ -334,6 +366,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 access_token=config.THREADS_ACCESS_TOKEN,
                 tunnel_log_path=config.TUNNEL_LOG_PATH,
             )
+            publish_results.append(("threads", threads_res))
             if threads_res.get("status") == "success":
                 print(f"✅ Threads: Yayında (ID: {threads_res.get('post_id')})")
                 platforms_status.append(f"🧵 *Threads:* Yayında ✅")
@@ -354,6 +387,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 client_secret=config.X_CLIENT_SECRET,
                 refresh_token=config.X_REFRESH_TOKEN,
             )
+            publish_results.append(("x", x_res))
             if x_res.get("status") == "success":
                 print(f"✅ X (Video): Yayında (Tweet: {x_res.get('tweet_id')})")
                 platforms_status.append(f"🐦 *X (Video):* Yayında ✅")
@@ -376,6 +410,7 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 refresh_token=config.PINTEREST_REFRESH_TOKEN,
                 board_id=config.PINTEREST_BOARD_ID,
             )
+            publish_results.append(("pinterest", pin_res))
             if pin_res.get("status") == "success":
                 print(f"✅ Pinterest: Yayında (Pin: {pin_res.get('pin_id')})")
                 platforms_status.append(f"📌 *Pinterest Video Pin:* Yayında ✅")
@@ -384,6 +419,20 @@ async def execute_daily_run(use_trend: bool = False, director_mode: bool = False
                 platforms_status.append(f"📌 *Pinterest Video Pin:* ⚠️ {pin_res.get('error', '')[:40]}")
         except Exception as pe:
             print(f"⚠️ Pinterest Hatası: {pe}")
+
+    quality = res.get("quality") if isinstance(res.get("quality"), dict) else {}
+    hook = str(pinned_comment or quality.get("hook") or "").strip()
+    try:
+        record_publish_results(
+            media_dir,
+            job_id=job_id,
+            topic=topic,
+            title=title,
+            hook=hook,
+            results=publish_results,
+        )
+    except Exception as log_err:
+        print(f"Uyarı: yayın kaydı yazılamadı (analitik geri besleme): {log_err}")
 
     # 3. Telegram Bildirimi
     print("\n📱 [3/3] Telegram Bildirimi Gönderiliyor...")

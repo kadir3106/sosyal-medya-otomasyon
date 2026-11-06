@@ -62,6 +62,12 @@ def _is_configured(val) -> bool:
     return isinstance(val, str) and bool(val.strip())
 
 
+def _payload_hook(payload: dict) -> str:
+    quality = payload.get("quality")
+    quality_hook = quality.get("hook") if isinstance(quality, dict) else ""
+    return str(payload.get("hook") or quality_hook or "").strip()
+
+
 def _run_generate_sync(topic: str | None = None):
     media_dir = Path(config.MEDIA_DIR)
     # Telegram "tekrar dene" ve açılış yakalama buraya geliyor; guard'sız
@@ -228,6 +234,8 @@ class PublishRequest(BaseModel):
     image_path: str = ""
     image_filename: str = ""
     caption: str = ""
+    topic: str = ""
+    hook: str = ""
     # Onaylanan dosyanın içerik özeti (pipeline yazar). Yoksa doğrulama atlanır.
     video_sha256: str = ""
 
@@ -771,6 +779,8 @@ def _publish_claimed(payload: dict, kind: str, job_id: str, media_dir: Path) -> 
         kind=kind,
         results=results,
         approved_sha256=payload.get("video_sha256", "") or "",
+        topic=payload.get("topic", "") or "",
+        hook=_payload_hook(payload),
     )
 
     any_success = any(r["status"] == "success" for r in results)
@@ -933,6 +943,30 @@ def analytics_weekly():
             "refresh_token": config.YOUTUBE_REFRESH_TOKEN,
         },
         meta_creds={"page_access_token": config.META_PAGE_ACCESS_TOKEN},
+        # X, LinkedIn ve Pinterest i?in de ?l??m yap?l?yor; kimlik bilgisi
+        # yoksa o platformun sat?r? metriksiz kal?r (rapor d??mez).
+        x_creds={
+            "client_id": config.X_CLIENT_ID,
+            "client_secret": config.X_CLIENT_SECRET,
+            "refresh_token": config.X_REFRESH_TOKEN,
+        }
+        if _is_configured(config.X_REFRESH_TOKEN)
+        else None,
+        linkedin_creds={
+            "client_id": config.LINKEDIN_CLIENT_ID,
+            "client_secret": config.LINKEDIN_CLIENT_SECRET,
+            "refresh_token": config.LINKEDIN_REFRESH_TOKEN,
+            "author_urn": config.LINKEDIN_AUTHOR_URN,
+        }
+        if _is_configured(config.LINKEDIN_REFRESH_TOKEN)
+        else None,
+        pinterest_creds={
+            "client_id": config.PINTEREST_CLIENT_ID,
+            "client_secret": config.PINTEREST_CLIENT_SECRET,
+            "refresh_token": config.PINTEREST_REFRESH_TOKEN,
+        }
+        if _is_configured(config.PINTEREST_REFRESH_TOKEN)
+        else None,
         # Ölçülen metrikler bu dizindeki performance_ledger.json'a yazılır;
         # verilmezse yayın kaydının yanına düşerdi ve defter ikiye bölünürdü.
         media_dir=str(config.MEDIA_DIR),

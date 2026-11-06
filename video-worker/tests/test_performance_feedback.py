@@ -12,8 +12,11 @@
 Yani hafıza vardı ama hiç beslenmiyordu.
 """
 import json
+from datetime import datetime, timezone
+from unittest.mock import Mock, patch
 
-from app import analytics_memory, performance_ledger as pl, topics
+from app import analytics, analytics_memory, performance_ledger as pl, topics
+from app.publish_log import append_publish_log, build_publish_entry
 
 
 def _write(media_dir, rows):
@@ -242,3 +245,41 @@ def test_topic_selection_survives_broken_ledger(tmp_path):
     )
 
     assert chosen == "A"
+
+
+def _resp(payload):
+    resp = Mock()
+    resp.raise_for_status = Mock()
+    resp.json.return_value = payload
+    return resp
+
+
+@patch("app.analytics.session.get")
+@patch("app.analytics.get_youtube_access_token", return_value="yt-token")
+def test_weekly_report_feeds_topic_and_hook_into_ledger(mock_token, mock_get, tmp_path):
+    log_path = tmp_path / "published_log.json"
+    append_publish_log(
+        str(log_path),
+        build_publish_entry(
+            job_id="j1",
+            title="T",
+            kind="video",
+            results=[{"platform": "youtube", "status": "success", "video_id": "yt1"}],
+            topic="Uzay",
+            hook="Kimse söylemiyor",
+            published_at=datetime.now(timezone.utc).isoformat(),
+        ),
+    )
+    mock_get.return_value = _resp(
+        {"items": [{"statistics": {"viewCount": "1200", "likeCount": "3", "commentCount": "1"}}]}
+    )
+
+    analytics.build_weekly_report(
+        str(log_path),
+        youtube_creds={"client_id": "c", "client_secret": "s", "refresh_token": "r"},
+        meta_creds={"page_access_token": "t"},
+        media_dir=str(tmp_path),
+    )
+
+    assert pl.topic_performance(tmp_path)["Uzay"]["views"] == 1200
+    assert pl.best_hooks(tmp_path)[0]["hook"] == "Kimse söylemiyor"

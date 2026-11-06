@@ -1,7 +1,34 @@
 import json
 from pathlib import Path
 
-from app.publish_log import append_publish_log, load_recent_entries
+from app.publish_log import append_publish_log, build_publish_entry, load_recent_entries
+
+
+def test_build_publish_entry_carries_topic_and_hook():
+    entry = build_publish_entry(
+        job_id="j1",
+        title="Dark Wealth",
+        kind="video",
+        results=[{"platform": "youtube", "status": "success", "video_id": "y1"}],
+        topic="The Silent Architecture of Power",
+        hook="Nobody tells you this",
+    )
+
+    assert entry["topic"] == "The Silent Architecture of Power"
+    assert entry["hook"] == "Nobody tells you this"
+    assert entry["platforms"]["youtube"]["video_id"] == "y1"
+
+
+def test_build_publish_entry_defaults_topic_and_hook_to_empty():
+    entry = build_publish_entry(
+        job_id="j1",
+        title="T",
+        kind="image",
+        results=[{"platform": "x", "status": "success"}],
+    )
+
+    assert entry["topic"] == ""
+    assert entry["hook"] == ""
 
 
 def test_append_publish_log_creates_file_when_missing(tmp_path):
