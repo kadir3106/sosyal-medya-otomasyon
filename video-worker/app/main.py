@@ -967,6 +967,13 @@ def analytics_weekly():
         }
         if _is_configured(config.PINTEREST_REFRESH_TOKEN)
         else None,
+        tiktok_creds={
+            "client_key": config.TIKTOK_CLIENT_KEY,
+            "client_secret": config.TIKTOK_CLIENT_SECRET,
+            "token_path": config.TIKTOK_TOKEN_PATH,
+        }
+        if _is_configured(config.TIKTOK_CLIENT_KEY)
+        else None,
         # Ölçülen metrikler bu dizindeki performance_ledger.json'a yazılır;
         # verilmezse yayın kaydının yanına düşerdi ve defter ikiye bölünürdü.
         media_dir=str(config.MEDIA_DIR),

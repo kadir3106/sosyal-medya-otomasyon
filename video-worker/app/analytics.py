@@ -26,6 +26,7 @@ def build_weekly_report(
     x_creds: dict | None = None,
     linkedin_creds: dict | None = None,
     pinterest_creds: dict | None = None,
+    tiktok_creds: dict | None = None,
 ) -> str:
     since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
     entries = load_recent_entries(log_path, since_iso=since)
@@ -85,13 +86,25 @@ def build_weekly_report(
 
         tiktok = platforms.get("tiktok")
         if tiktok and tiktok.get("status") == "success":
-            # TikTok yayın API'si `publish_id` döndürür; video istatistiği için
-            # ayrı ve audited bir `video.list`/analytics kapsamı gerekir. Bu
-            # kurulumda yok — uydurmak yerine açıkça söyleniyor.
-            lines.append(
-                f"  TikTok: {tiktok.get('privacy_level')} — istatistik için "
-                "TikTok uygulamasını kontrol edin (Query API audit sonrası eklenecek)"
+            # Yayın API'si yalnızca `publish_id` döndürür; video kimliği ve
+            # istatistikler ayrı Display API (`video.list`, `video.list` kapsamı)
+            # gerektirir. Eşleşme yalnızca başlık TEK anlamlıysa yapılır;
+            # aksi halde tahmin etmek yerine satır metriksiz kalır.
+            stats = _try_platform_stats(
+                ledger_dir, _common, "tiktok",
+                {"publish_id": tiktok.get("publish_id"), "title": entry.get("title") or ""},
+                _fetch_tiktok_stats, tiktok_creds,
             )
+            if stats:
+                lines.append(
+                    f"  TikTok: {stats.get('views', '?')} views, "
+                    f"{stats.get('likes', '?')} likes, {stats.get('comments', '?')} comments"
+                )
+            else:
+                lines.append(
+                    f"  TikTok: {tiktok.get('privacy_level')} — istatistik için "
+                    "TikTok uygulamasını kontrol edin (Display API kapsamı yok)"
+                )
 
         x = platforms.get("x")
         if x and x.get("status") == "success":
@@ -180,7 +193,7 @@ def _try_platform_stats(
     if not identity or not creds:
         return {}
     try:
-        stats = fetcher(str(identity), creds)
+        stats = fetcher(identity, creds)
     except Exception:
         return {}
     if stats:
@@ -379,4 +392,56 @@ def _fetch_pinterest_stats(pin_id: str, creds: dict) -> dict:
         "saved": totals.get("SAVE", 0),
         "shares": totals.get("OUTBOUND_CLICK", 0),
         "impressions": totals.get("IMPRESSION", 0),
+    }
+
+
+TIKTOK_VIDEO_LIST_URL = "https://open.tiktokapis.com/v2/video/list/"
+_TIKTOK_VIDEO_FIELDS = (
+    "id,title,view_count,like_count,comment_count,share_count,create_time"
+)
+
+
+def _normalize_title(value: str) -> str:
+    return " ".join((value or "").casefold().split())
+
+
+def _fetch_tiktok_stats(identity: dict, creds: dict) -> dict:
+    """TikTok: Display API `video.list` üzerinden başlık eşleşmesi.
+
+    `publish_id` ile `video_id` arasında belgelenmiş bir eşleme yok. Bu yüzden
+    son videolar çekilir ve yalnızca başlık TEK bir videoyla birebir eşleşirse
+    metrik döndürülür. 0 veya >1 eşleşme = bilinmiyor (tahmin yok).
+    """
+    from app.publishers.tiktok import _refresh_access_token
+
+    title = _normalize_title(str((identity or {}).get("title") or ""))
+    if not title:
+        return {}
+    access_token = _refresh_access_token(
+        creds["client_key"], creds["client_secret"], creds["token_path"]
+    )
+    response = session.post(
+        TIKTOK_VIDEO_LIST_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+        },
+        json={"max_count": 20},
+        params={"fields": _TIKTOK_VIDEO_FIELDS},
+        timeout=30,
+    )
+    response.raise_for_status()
+    videos = ((response.json() or {}).get("data") or {}).get("videos") or []
+    matches = [
+        v for v in videos
+        if isinstance(v, dict) and _normalize_title(str(v.get("title") or "")) == title
+    ]
+    if len(matches) != 1:
+        return {}
+    video = matches[0]
+    return {
+        "views": video.get("view_count", "0"),
+        "likes": video.get("like_count", "0"),
+        "comments": video.get("comment_count", "0"),
+        "shares": video.get("share_count", "0"),
     }

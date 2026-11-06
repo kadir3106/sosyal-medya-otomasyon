@@ -316,3 +316,88 @@ def test_weekly_report_skips_pinterest_without_credentials(tmp_path):
 
     assert not mock_get.called
     assert "pin1" in report
+
+@patch("app.publishers.tiktok._refresh_access_token", return_value="tt-token")
+@patch("app.analytics.session.post")
+def test_weekly_report_collects_tiktok_metrics(mock_post, mock_token, tmp_path):
+    log_path = _write_entry(
+        tmp_path,
+        {"tiktok": {"platform": "tiktok", "status": "success", "publish_id": "p1"}},
+    )
+    mock_post.return_value = _resp(
+        {
+            "data": {
+                "videos": [
+                    {"id": "v1", "title": "T", "view_count": 400, "like_count": 7,
+                     "comment_count": 2, "share_count": 1},
+                ]
+            }
+        }
+    )
+
+    report = build_weekly_report(
+        log_path,
+        youtube_creds={},
+        meta_creds={},
+        media_dir=str(tmp_path),
+        tiktok_creds={
+            "client_key": "k", "client_secret": "s", "token_path": str(tmp_path / "tok.json"),
+        },
+    )
+
+    assert "400 views" in report
+    from app import performance_ledger as pl
+
+    row = pl.load_metrics(tmp_path)[0]
+    assert row["platform"] == "tiktok"
+    assert row["metrics"]["views"] == 400
+
+
+@patch("app.publishers.tiktok._refresh_access_token", return_value="tt-token")
+@patch("app.analytics.session.post")
+def test_tiktok_ambiguous_title_is_not_guessed(mock_post, mock_token, tmp_path):
+    log_path = _write_entry(
+        tmp_path,
+        {"tiktok": {"platform": "tiktok", "status": "success", "publish_id": "p1"}},
+    )
+    mock_post.return_value = _resp(
+        {
+            "data": {
+                "videos": [
+                    {"id": "v1", "title": "T", "view_count": 10},
+                    {"id": "v2", "title": "T", "view_count": 20},
+                ]
+            }
+        }
+    )
+
+    report = build_weekly_report(
+        log_path,
+        youtube_creds={},
+        meta_creds={},
+        media_dir=str(tmp_path),
+        tiktok_creds={
+            "client_key": "k", "client_secret": "s", "token_path": str(tmp_path / "tok.json"),
+        },
+    )
+
+    assert "Display API kapsam" in report
+    from app import performance_ledger as pl
+
+    assert pl.load_metrics(tmp_path) == []
+
+
+def test_weekly_report_skips_tiktok_without_credentials(tmp_path):
+    log_path = _write_entry(
+        tmp_path,
+        {"tiktok": {"platform": "tiktok", "status": "success", "publish_id": "p1",
+                    "privacy_level": "PUBLIC_TO_EVERYONE"}},
+    )
+
+    with patch("app.analytics.session.post") as mock_post:
+        report = build_weekly_report(
+            log_path, youtube_creds={}, meta_creds={}, media_dir=str(tmp_path)
+        )
+
+    assert not mock_post.called
+    assert "PUBLIC_TO_EVERYONE" in report
