@@ -149,8 +149,7 @@ Her adımın bir **çıkış kapısı** var: geçmeden sonraki adıma geçilmez.
 
 1. **Ses:** 3 yerel ses örneğinden hangisi? (Adım 0'da dinletilecek.)
 2. **Pilot hikâye:** Blockbuster vs Netflix mi, başka bir şirket mi? (Önerim: Blockbuster — olgular net, görsel malzeme bol.)
-3. **Kanal:** mevcut "Peak Motivation" kanalı mı, yeni kanal mı? (Önerim: yeni kanal — eski kanalın
-   "dark wealth motivasyon" izleyicisi bu nişe uymaz ve geçmiş videolar algoritmayı karıştırır.)
+3. **Kanal:** ✅ **Karar (2026-12-09): yeni kanal.** "Peak Motivation" kullanılmaz.
 4. **Tarz onayı:** Adım 1 sonunda "izlerdim / izlemezdim".
 5. **İlk izleyiciler:** Adım 2'de videoyu izletecek 2–3 tanıdık.
 
