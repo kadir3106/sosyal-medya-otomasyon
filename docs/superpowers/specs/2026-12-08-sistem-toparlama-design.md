@@ -161,6 +161,21 @@ Kesici: uzun videodan 3–4 Short (9:16, en güçlü anlar) ──► sahip topl
 - **Test çıtası:** dondurulan yayıncıların testleri kod silinene kadar yeşil kalır; Faz 4'te kodla
   birlikte silinir. CI'daki "en fazla 3 skip" kuralı korunur.
 
+### Deneme (spike) dersleri — 2026-12-09
+Mevcut hatla yayınsız bir Short üretildi (Blockbuster vs Netflix, 28 sn). Faz 0'a eklenenler:
+- **LLM olgu uyduruyor:** ücretsiz/yerel model "Disney Netflix'i aldı" yazdı. Kaynağa bağlı senaryo
+  zorunlu; ayrıca `script_quality` aşaması onaylı senaryoyu sessizce yeniden yazdı (altyazıda
+  senaryoda olmayan cümleler). Kural: **sahibin onayladığı metin render'da değişmez.**
+- **Klip indirme hatası tüm işi öldürüyor:** `stock_media.fetch_stock_clips` içinde `_download_file`
+  try'sız; tek ağ kopması / 80 MB üstü klip = iş biter. Klip başına yeniden deneme + atla.
+- **`safe_download` bu makinede her indirmeyi engelliyor:** proxy/VPN "fake-IP" DNS'i 198.18.0.0/15
+  döndürüyor, SSRF kontrolü bunu özel ağ sayıyor. Ortam ayarıyla izin verilebilir aralık gerekli.
+- **`DIRECTOR_ENABLED` açıkken FAL 403 stok yedeğe düşmüyor, işi durduruyor.**
+- **Edge TTS bu ağdan erişilemiyor** (7.2.8'de 403, 7.4.2'de zaman aşımı) → ücretsiz ses için Kokoro şart.
+- **AIRouter (20128) kendiliğinden kapanıyor**; başlangıç kısayolu yeniden kaybolmuş olabilir.
+- **Stok görüntü alakası zayıf:** arama terimleri cümle parçasından üretiliyor, Blockbuster görüntüsü
+  hiç gelmedi. Uzun hatta Wikimedia arşivi + sahne başına somut arama terimi.
+
 ## 10. Builder'a bırakılanlar
 - Ücretsiz LLM sağlayıcı sırası ve uzun senaryo için model seçimi.
 - `documentary_v2` parçalarından hangilerinin uzun hatta doğrudan uyduğu, hangilerinin uyarlanacağı.
