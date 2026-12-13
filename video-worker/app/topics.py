@@ -53,7 +53,12 @@ def select_next_topic(
     geçer ama hiç ölçülmemiş konu da asla açlıkta kalmaz. Az örneklemle kesin
     hüküm vermemek için en az `MIN_SAMPLES_FOR_BOOST` video şartı aranıyor.
     """
-    topics = json.loads(Path(topics_path).read_text(encoding="utf-8"))
+    p = Path(topics_path)
+    if not p.is_file():
+        local_candidate = Path(__file__).resolve().parent.parent / "data" / p.name
+        if local_candidate.is_file():
+            p = local_candidate
+    topics = json.loads(p.read_text(encoding="utf-8"))
 
     # Kilit şart: eşzamanlı çağrılar aksi hâlde aynı konuyu tekrar tekrar dağıtıyor
     # ve state dosyasını bozuyordu (ölçüm: 40 çağrıda 3 farklı konu, 30 tekrar).

@@ -253,7 +253,14 @@ def test_render_video_derives_scene_count_from_audio_and_never_loops_raw(
     # 10 sahne -> 9 geçiş; efektler tek tip değil, sırayla değişir.
     assert joined.count("xfade=transition=") == 9
     assert "xfade=transition=fade:" in joined
-    assert "xfade=transition=circleopen:" in joined
+    # Geçiş havuzu nötr/sinematik efektlere indirildi (circleopen/smoothleft
+    # çıkarıldı — ucuz SMM hissi). Çeşitlik hâlâ var: fade + fadeblack/dissolve.
+    assert "xfade=transition=circleopen:" not in joined
+    assert "xfade=transition=smoothleft:" not in joined
+    assert (
+        "xfade=transition=fadeblack:" in joined
+        or "xfade=transition=dissolve:" in joined
+    )
 
     # Offset'ler kümülatif ve değişken ritme göre hesaplanır.
     for offset in ("0.8", "1.6", "2.4", "6.6", "10.8", "15.0", "19.2", "23.4", "27.6"):

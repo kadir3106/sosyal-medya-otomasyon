@@ -26,7 +26,9 @@ RHYTHM_TAIL_SLOTS = 2
 MIN_SCENE_DURATION = 1.2
 
 # Kesişme efektleri sırayla değişir — tek tip geçiş monotonluk yaratır.
-XFADE_TRANSITIONS = ("fade", "circleopen", "smoothleft", "fadeblack", "dissolve")
+# Sadece nötr/sinematik geçişler: "circleopen"/"smoothleft" gibi gösterişli
+# efektler videonu ucuz SMM-aracı hissi veriyordu (operatör geri bildirimi).
+XFADE_TRANSITIONS = ("fade", "fadeblack", "dissolve")
 
 # Bir klip tekrar kullanılmak zorunda kalırsa, aynı kareler yerine klibin
 # farklı bir anından kesilir (sn cinsinden ileri sarma adımları).
