@@ -8,22 +8,28 @@
     "build": "remotion render src/index.ts LuxuryShort ../video-output/output.mp4",
     "typecheck": "tsc --noEmit",
     "orchestrate": "tsx scripts/orchestrate.ts",
-    "orchestrate:mock": "tsx scripts/orchestrate.ts --mock"
+    "orchestrate:mock": "tsx scripts/orchestrate.ts --mock",
+    "render:doc": "tsx scripts/render_documentary.ts"
   },
   "dependencies": {
     "@remotion/bundler": "^4.0.260",
     "@remotion/cli": "^4.0.260",
     "@remotion/renderer": "^4.0.260",
+    "d3-geo": "^3.1.2",
     "dotenv": "^16.4.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "remotion": "^4.0.260",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2",
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@types/d3-geo": "^3.1.1",
     "@types/node": "^22.13.9",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
+    "@types/topojson-client": "^3.1.5",
     "tsx": "^4.19.3",
     "typescript": "^5.7.3"
   }
