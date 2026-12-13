@@ -1,0 +1,12 @@
+# Kokoro-82M TTS (ONNX Runtime) — OPT-IN seslendirme sağlayıcısı (Apache-2.0).
+#
+# Neden kokoro-onnx: PyTorch (~2.5 GB) ve C derleyicisi gerektirmeden Python
+# 3.12/3.13 + CPU/ONNX üzerinde gerçek zamanlının ~5x üstünde çalışır; Windows
+# ve Linux için gömülü espeak-ng ikilisini (`espeakng-loader`) taşır.
+#
+# Kullanım:
+#   docker compose build --build-arg INSTALL_TTS=1 video-worker
+#   .env: TTS_PROVIDER=kokoro
+kokoro-onnx==0.6.1
+onnxruntime>=1.20.1
+soundfile>=0.12.1

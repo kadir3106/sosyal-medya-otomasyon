@@ -41,7 +41,9 @@ class Config:
     TOPICS_PATH_TR = os.environ.get("TOPICS_PATH_TR", "/app/data/video_topics_tr.json")
     VIDEO_LANG = os.environ.get("VIDEO_LANG", "en")
     VIDEO_VOICE = os.environ.get("VIDEO_VOICE", "")
-    VIDEO_VOICE_RATE = os.environ.get("VIDEO_VOICE_RATE", "+12%")
+    # Konuşma hızı: +12% aceleci/robotik duyuluyordu (operatör geri bildirimi);
+    # +4% doğal ama akıcı. İstenirse .env'den değiştirilebilir.
+    VIDEO_VOICE_RATE = os.environ.get("VIDEO_VOICE_RATE", "+4%")
     BGM_DIR = os.environ.get("BGM_DIR", "/app/data/audio/bgm")
     IMAGE_TOPICS_PATH = os.environ.get("IMAGE_TOPICS_PATH", "/app/data/image_topics.json")
     IMAGE_BRAND_NAME = os.environ.get("IMAGE_BRAND_NAME", "KALI")
@@ -62,6 +64,10 @@ class Config:
     ENABLE_MIXKIT_STOCK = (
         os.environ.get("ENABLE_MIXKIT_STOCK", "true").lower() == "true"
     )
+    # TUN/Fake-IP proxy (Clash/sing-box 198.18.0.0/15 DNS) opt-in; default OFF.
+    @property
+    def SAFE_DOWNLOAD_ALLOW_FAKE_IP(self) -> bool:
+        return os.environ.get("SAFE_DOWNLOAD_ALLOW_FAKE_IP", "false").lower() == "true"
     YOUTUBE_CLIENT_ID = os.environ.get("YOUTUBE_CLIENT_ID", "")
     YOUTUBE_CLIENT_SECRET = os.environ.get("YOUTUBE_CLIENT_SECRET", "")
     YOUTUBE_REFRESH_TOKEN = os.environ.get("YOUTUBE_REFRESH_TOKEN", "")
@@ -97,6 +103,19 @@ class Config:
     KLING_MAX_SCENES = int(os.environ.get("KLING_MAX_SCENES", "1"))
     ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
     ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "")
+    # Seslendirme sağlayıcısı: "auto" (ElevenLabs varsa o, yoksa edge-tts —
+    # mevcut davranış) | "kokoro" (opt-in, requirements-tts.txt + INSTALL_TTS=1
+    # build arg; yalnız VIDEO_LANG=en için). Kokoro kurulu değilse otomatik
+    # olarak auto zincirine düşer.
+    TTS_PROVIDER = os.environ.get("TTS_PROVIDER", "auto")
+    # Kokoro sesi (https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md):
+    # am_michael (US erkek), bm_george (UK erkek), af_heart (US kadın)…
+    KOKORO_VOICE = os.environ.get("KOKORO_VOICE", "am_michael")
+    # Altyazı zamanlaması: "tts" (TTS kelime sınırları — mevcut davranış) veya
+    # "whisper" (opt-in: sesi faster-whisper ile yeniden transkribe et).
+    SUBTITLE_PROVIDER = os.environ.get("SUBTITLE_PROVIDER", "tts")
+    # faster-whisper model boyutu (large-v3-turbo ~1.6 GB; ilk kullanımda iner).
+    WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo")
     ENABLE_SFX = os.environ.get("ENABLE_SFX", "true").lower() == "true"
     # Keyword emoji on ASS captions — off for cinematic / luxury (template smell).
     ENABLE_SUBTITLE_EMOJIS = (

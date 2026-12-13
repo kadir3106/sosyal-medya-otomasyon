@@ -1,0 +1,14 @@
+# faster-whisper — OPT-IN altyazı zamanlaması (SUBTITLE_PROVIDER=whisper).
+#
+# Neden ayrı dosya: ctranslate2 + model araçları ana imaja gereksiz (~200 MB);
+# günlük akışın varsayılanı TTS kelime sınırlarıdır. `requirements-browser.txt`
+# ve `requirements-tts.txt` ile aynı desen: yalnız isteyen kurar.
+#
+# Kullanım:
+#   docker compose build --build-arg INSTALL_WHISPER=1 video-worker
+#   .env: SUBTITLE_PROVIDER=whisper
+#
+# Not: model ağırlıkları (~1.6 GB large-v3-turbo) İLK KULLANIMDA HuggingFace'ten
+# iner; imaja gömülmez. Hava boşluklu ortamda çalışmaz → TTS zamanlamalarına
+# sessizce geri düşer (fail-open).
+faster-whisper==1.2.1

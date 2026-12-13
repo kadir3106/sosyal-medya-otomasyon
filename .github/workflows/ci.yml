@@ -149,3 +149,31 @@ jobs:
 
       - name: Scan git history for secrets and session files
         run: python scripts/secret_scan.py --history
+
+  docker-build:
+    # Neden var: Dockerfile'daki koşullu build arg'ları (INSTALL_*) sessizce
+    # bozulabiliyor — `ARG` FROM'dan sonra yeniden bildirilmezse değer boş kalır
+    # ve `if` hep false döner (bu depo ffmpeg'siz imajı aylarca böyle build etti).
+    # Bu job hem varsayılan imajı hem de opt-in bağımlılık yolunu derler.
+    #
+    # INSTALL_TTS (Kokoro) bilinçli olarak YOK: torch ~2+ GB indirme + ~5 GB imaj;
+    # yerelde ölçüldü, yavaş bağlantıda 25+ dk sürdü. O yol yerelde doğrulanır.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build default image
+        run: docker build -t video-worker:ci ./video-worker
+
+      - name: Build whisper (opt-in) image
+        run: docker build -t video-worker:ci-whisper --build-arg INSTALL_WHISPER=1 ./video-worker
+
+      - name: Smoke-test opt-in dependency import
+        run: |
+          docker run --rm video-worker:ci-whisper \
+            python -c "import faster_whisper; print('faster_whisper', faster_whisper.__version__)"
+
+      - name: Smoke-test default image imports app
+        run: |
+          docker run --rm video-worker:ci \
+            python -c "import app.main; print('app import OK')"
