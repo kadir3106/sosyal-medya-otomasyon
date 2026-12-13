@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from app.documentary_v2.providers.base import utc_now
 from app.documentary_v2.providers.dedup import binary_hash
 from app.documentary_v2.schemas import AssetOrigin, MediaAsset, MediaCandidate
+from app.safe_download import SafeDownloadError, safe_http_download
 
 _SAFE_NAME = re.compile(r"[^a-zA-Z0-9._-]+")
 DEFAULT_MAX_BYTES = 80 * 1024 * 1024  # 80MB
@@ -36,7 +37,7 @@ def safe_filename(candidate_id: str, url: str = "", suffix: str = "") -> str:
 def assert_inside(job_dir: Path, target: Path) -> Path:
     job_dir = job_dir.resolve()
     target = target.resolve()
-    if not str(target).startswith(str(job_dir)):
+    if not target.is_relative_to(job_dir):
         raise MaterializeError("path_escape_blocked")
     return target
 
@@ -66,26 +67,22 @@ def materialize_candidate(
     dest = assert_inside(job, selected / name)
 
     tmp = dest.with_suffix(dest.suffix + ".partial")
+    resp_headers: dict = {}
     try:
-        resp = sess.get(url, timeout=timeout, stream=True)
-        resp.raise_for_status()
-        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        written = 0
-        with open(tmp, "wb") as f:
-            for chunk in resp.iter_content(chunk_size=64 * 1024):
-                if not chunk:
-                    continue
-                written += len(chunk)
-                if written > max_bytes:
-                    raise MaterializeError("max_size_exceeded")
-                f.write(chunk)
-        if written <= 0:
-            raise MaterializeError("empty_download")
+        safe_http_download(
+            url,
+            session=sess,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            dest=tmp,
+            headers_out=resp_headers,
+        )
+        ctype = (resp_headers.get("Content-Type") or "").split(";")[0].strip().lower()
         tmp.replace(dest)
-    except MaterializeError:
+    except SafeDownloadError as exc:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
-        raise
+        raise MaterializeError(exc.reason) from exc
     except Exception as exc:
         if tmp.exists():
             tmp.unlink(missing_ok=True)

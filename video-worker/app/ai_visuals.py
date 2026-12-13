@@ -3,7 +3,6 @@ import random
 import subprocess
 import time
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 import requests
@@ -11,9 +10,13 @@ import requests
 from app.config import config
 from app.errors import FalAuthBillingError
 from app.http_client import session
+from app.safe_download import safe_http_download
 
 MOTION_PATTERNS = ["zoom_in", "zoom_out", "zoom_in", "zoom_out"]
 PEXELS_PHOTO_SEARCH_URL = "https://api.pexels.com/v1/search"
+
+# Uzaktan çekilen görsel dosyaları için üst sınır (OOM koruması).
+_REMOTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 
 FAL_FLUX_ENDPOINT = "https://queue.fal.run/fal-ai/flux/schnell"
 FLUX_POLL_ATTEMPTS = 40
@@ -126,7 +129,9 @@ def _fetch_pexels_photo(query: str, api_key: str, output_path: Path) -> bool:
                     or photo["src"].get("large")
                 )
                 if img_url:
-                    img_data = session.get(img_url, timeout=20).content
+                    img_data = safe_http_download(
+                        img_url, timeout=20, max_bytes=_REMOTE_IMAGE_MAX_BYTES
+                    )
                     if len(img_data) > 1024:
                         output_path.write_bytes(img_data)
                         return True
@@ -183,7 +188,9 @@ def generate_fal_flux_image(
                 images = r_resp.json().get("images") or []
                 img_url = images[0].get("url") if images else None
                 if img_url:
-                    img_bytes = session.get(img_url, timeout=60).content
+                    img_bytes = safe_http_download(
+                        img_url, timeout=60, max_bytes=_REMOTE_IMAGE_MAX_BYTES
+                    )
                     if len(img_bytes) > 2048:
                         output_path.parent.mkdir(parents=True, exist_ok=True)
                         output_path.write_bytes(img_bytes)
@@ -230,20 +237,22 @@ def _generate_pollinations_image(
     short_prompt = " ".join(prompt.strip().split()[:24])
     encoded_prompt = urllib.parse.quote(short_prompt)
     seed = random.randint(1, 999999)
-    url = (
+    req_url = (
         f"https://image.pollinations.ai/prompt/{encoded_prompt}"
         f"?width={width}&height={height}&model=flux&nologo=true&seed={seed}"
     )
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            data = resp.read()
-            if len(data) > 2048:
-                output_path.write_bytes(data)
-                return output_path
+        # SSRF korumalı indirme: urllib yerine safe_download (şema/DNS/özel-IP
+        # doğrulaması + 25 MB üst sınır). Timeout isteğe bağlıdır, kimlik yoktur.
+        data = safe_http_download(
+            req_url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=12,
+            max_bytes=_REMOTE_IMAGE_MAX_BYTES,
+        )
+        if len(data) > 2048:
+            output_path.write_bytes(data)
+            return output_path
     except Exception as e:
         print(f"[ai_visuals] Pollinations meşgul ({short_prompt[:40]}): {e}")
     return None

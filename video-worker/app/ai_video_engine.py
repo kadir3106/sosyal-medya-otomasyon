@@ -9,6 +9,7 @@ from app.config import config
 from app.errors import FalAuthBillingError, KlingAuthBillingError
 from app.http_client import session
 from app.ai_visuals import generate_ai_scene_clips, build_flux_prompt
+from app.safe_download import MAX_DOWNLOAD_BYTES, safe_http_download
 
 FAL_KLING_ENDPOINT = "https://queue.fal.run/fal-ai/kling-video/v2.5-turbo/pro/text-to-video"
 
@@ -129,8 +130,16 @@ def generate_kling_video_clip(
                 _raise_if_auth_billing(r_resp, "kling result fetch")
                 video_url = r_resp.json().get("video", {}).get("url")
                 if video_url:
-                    clip_bytes = session.get(video_url, timeout=60).content
-                    Path(output_path).write_bytes(clip_bytes)
+                    # SSRF korumalı indirme: şema/DNS/özel-IP doğrulaması +
+                    # 80 MB üst sınır (OOM koruması), doğrudan hedef dosyaya.
+                    clip_path = Path(output_path)
+                    clip_path.parent.mkdir(parents=True, exist_ok=True)
+                    safe_http_download(
+                        video_url,
+                        timeout=60,
+                        max_bytes=MAX_DOWNLOAD_BYTES,
+                        dest=clip_path,
+                    )
                     return output_path
             elif status in ("FAILED", "CANCELLED"):
                 detail = json.dumps(s_data, ensure_ascii=False)[:400]

@@ -6,6 +6,7 @@ from pathlib import Path
 from app.config import config
 from app.http_client import session
 from app.render import get_audio_duration, _escape_for_filter, FPS, WIDTH, HEIGHT
+from app.safe_download import MAX_DOWNLOAD_BYTES, safe_http_download
 
 SATISFYING_QUERIES = [
     "satisfying kinetic sand",
@@ -41,8 +42,13 @@ def fetch_satisfying_clip(output_path: Path, api_key: str = None) -> Path:
                 files = vid.get("video_files", [])
                 # En iyi HD dosyayı seç
                 hd_file = next((f for f in files if f.get("quality") == "hd"), files[0])
-                data = session.get(hd_file["link"], timeout=30).content
-                output_path.write_bytes(data)
+                # SSRF korumalı indirme: şema/DNS/özel-IP doğrulaması + 80 MB tavan.
+                safe_http_download(
+                    hd_file["link"],
+                    timeout=30,
+                    max_bytes=MAX_DOWNLOAD_BYTES,
+                    dest=output_path,
+                )
                 return output_path
     except Exception as e:
         print(f"[split_screen] Satisfying klip indirme uyarısı: {e}")

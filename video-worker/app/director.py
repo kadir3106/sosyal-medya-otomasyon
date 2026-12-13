@@ -7,6 +7,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from app.config import config
 from app.director_gate import (
     AssetCandidate,
@@ -19,6 +21,7 @@ from app.director_gate import (
 )
 from app.director_planner import plan_scenes
 from app.director_types import DIRECTOR_PRIORITY, ScenePlan, VisualBeat
+from app.safe_download import SafeDownloadError, safe_http_download
 from app.stock_media import (
     _download_file,
     _load_used_clip_ids,
@@ -28,6 +31,9 @@ from app.stock_media import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Uzaktan çekilen portre/görsel dosyaları için üst sınır (OOM koruması).
+_REMOTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 
 
 def plan_and_fetch_scenes(
@@ -780,13 +786,13 @@ def _download_person_archive_clip(
 ) -> tuple[str | None, dict[str, Any]]:
     """Download gated Wikipedia/Commons portrait → Ken Burns clip."""
     from app.ai_visuals import image_to_motion_clip
-    from app.http_client import session
 
     img = output_dir / f"person_archive_{clip_index}.jpg"
     dest = output_dir / f"clip_{clip_index}.mp4"
     url = str(cand.download_url or "").split("?")[0]  # drop utm tracking
     try:
-        resp = session.get(
+        # SSRF korumalı indirme: şema/DNS/özel-IP doğrulaması + 25 MB üst sınır.
+        data = safe_http_download(
             url or cand.download_url,
             timeout=25,
             headers={
@@ -794,13 +800,20 @@ def _download_person_archive_clip(
                 "Accept": "image/*,*/*",
                 "Referer": "https://en.wikipedia.org/",
             },
+            max_bytes=_REMOTE_IMAGE_MAX_BYTES,
         )
-        if resp.status_code != 200:
-            return None, {
-                "source": "miss",
-                "gate_reason": f"person_download_http_{resp.status_code}",
-            }
-        data = resp.content
+    except requests.HTTPError as exc:
+        code = getattr(getattr(exc, "response", None), "status_code", 0) or 0
+        return None, {
+            "source": "miss",
+            "gate_reason": f"person_download_http_{code}",
+        }
+    except SafeDownloadError as exc:
+        return None, {
+            "source": "miss",
+            "gate_reason": f"person_download_blocked:{exc.reason}",
+        }
+    try:
         if len(data) <= 1024 or b"<html" in data[:200].lower():
             return None, {"source": "miss", "gate_reason": "person_download_too_small"}
         img.write_bytes(data)
@@ -1184,7 +1197,12 @@ def _try_stock_photo_gated(
 
     img = output_dir / f"director_photo_{clip_index}.jpg"
     try:
-        img_data = session.get(cand.download_url, timeout=20).content
+        # SSRF korumalı indirme: şema/DNS/özel-IP doğrulaması + 25 MB üst sınır.
+        img_data = safe_http_download(
+            cand.download_url,
+            timeout=20,
+            max_bytes=_REMOTE_IMAGE_MAX_BYTES,
+        )
         if len(img_data) <= 1024:
             return None, {
                 "source": "miss",

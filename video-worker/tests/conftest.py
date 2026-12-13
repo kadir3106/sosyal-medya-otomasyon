@@ -28,6 +28,7 @@ Four guards, all opt-out via the `live` marker:
 """
 from __future__ import annotations
 
+import ipaddress
 import shutil
 import socket
 
@@ -35,7 +36,11 @@ import pytest
 
 from app.script_quality import ScriptQualityResult
 
-_PIPELINE_MODE_ENV = ("DIRECTOR_ENABLED", "DOCUMENTARY_ENGINE_V2")
+_PIPELINE_MODE_ENV = (
+    "DIRECTOR_ENABLED",
+    "DOCUMENTARY_ENGINE_V2",
+    "SAFE_DOWNLOAD_ALLOW_FAKE_IP",
+)
 
 _LOOPBACK = {"127.0.0.1", "::1", "localhost", "0.0.0.0"}
 
@@ -50,6 +55,7 @@ _REQUIRES_FFMPEG_PREFIXES = (
     "tests/test_phase_a_quality.py",
     "tests/test_pipeline.py",
     "tests/test_pipeline_pending.py",
+    "tests/test_stock_gate_video.py",
 )
 
 
@@ -152,6 +158,7 @@ def _block_external_network(request, monkeypatch):
 
     real_create = socket.create_connection
     real_connect = socket.socket.connect
+    real_getaddrinfo = socket.getaddrinfo
 
     def _deny(address) -> None:
         raise ExternalNetworkBlocked(
@@ -169,8 +176,30 @@ def _block_external_network(request, monkeypatch):
             _deny(address)
         return real_connect(self, address, *a, **kw)
 
+    def getaddrinfo(host, port, *a, **kw):
+        host_str = str(host or "")
+        if not host_str or host_str in _LOOPBACK or host_str.startswith("127."):
+            return real_getaddrinfo(host, port, *a, **kw)
+        try:
+            ipaddress.ip_address(host_str.strip("[]"))
+            return real_getaddrinfo(host, port, *a, **kw)
+        except ValueError:
+            pass
+        # Hermetic public DNS stub so local TUN/Fake-IP (198.18.0.0/15) or offline
+        # resolvers cannot pollute non-live unit tests; real dials still hit _deny.
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("93.184.216.34", int(port) if isinstance(port, int) else 443),
+            )
+        ]
+
     monkeypatch.setattr(socket, "create_connection", create_connection)
     monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
 
 
 @pytest.fixture(autouse=True)

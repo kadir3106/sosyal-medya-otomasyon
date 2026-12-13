@@ -5,11 +5,13 @@ import re
 import subprocess
 import shutil
 from pathlib import Path
+from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFilter
 
 from app.config import config
 from app.http_client import session
+from app.safe_download import MAX_DOWNLOAD_BYTES, safe_http_download
 
 PEXELS_SEARCH_URL = "https://api.pexels.com/videos/search"
 PIXABAY_SEARCH_URL = "https://pixabay.com/api/videos/"
@@ -510,8 +512,14 @@ def normalize_scene_stock_queries(
         hint = visual_keywords[i % len(visual_keywords)] if visual_keywords else ""
         base_text = sentence or prompt or hint or topic
         mode = detect_visual_mode(f"{base_text} {topic}")
-        # Prefer concrete nouns from the sentence itself.
-        phrase = _clean_query_phrase(sentence) or _clean_query_phrase(prompt) or hint
+        # Görsel prompt somut sahne özneleri taşır ("Rolex crown macro, Geneva
+        # watchmaker bench"); senaryo cümlesi ise anlatıdır ("zenginler sesini
+        # yükseltmez") ve soyut anahtar kelimeler üretir → alakasız b-roll.
+        # Bu yüzden prompt ÖNCE gelir.
+        prompt_phrase = (
+            " ".join(prompt_concrete_terms(prompt, max_terms=5)) if prompt else ""
+        )
+        phrase = prompt_phrase or _clean_query_phrase(sentence) or hint
         derived.append(
             {
                 "query": enrich_stock_query(phrase or topic, topic=topic, mode=mode),
@@ -690,18 +698,29 @@ def fetch_stock_clips(
     meta_out: dict | None = None,
     pixabay_api_key: str | None = None,
     enable_mixkit: bool | None = None,
+    verify_fn: Callable[[str, Path], bool] | None = None,
+    max_rejects: int | None = None,
 ) -> list[str]:
     """Stok klip indirir: Pexels → Pixabay → Mixkit.
 
     `allow_used_id_reuse=False` (default): when every hit is already in
     `used_clips.json`, skip that query instead of silently re-shipping the
     same unrelated wealth stock (root cause of topic-mismatched videos).
+
+    `verify_fn` (opsiyonel, `app/stock_gate.py`): (sorgu, klip_yolu) -> bool.
+    False dönerse klip silinir, kimliği hariç listesine girer ve döngü
+    sıradaki adayı dener — VLM alaka kapısı. `max_rejects` verilmezse
+    `stock_gate.max_rejects_for(count)` tavanı kullanılır.
     """
     if enable_mixkit is None:
         enable_mixkit = bool(getattr(config, "ENABLE_MIXKIT_STOCK", True))
     if pixabay_api_key is None:
         pixabay_api_key = str(getattr(config, "PIXABAY_API_KEY", "") or "")
     pixabay_api_key = pixabay_api_key or ""
+    if verify_fn is not None and max_rejects is None:
+        from app.stock_gate import max_rejects_for
+
+        max_rejects = max_rejects_for(count)
 
     meta = {
         "queries": [],
@@ -710,8 +729,9 @@ def fetch_stock_clips(
         "fresh_downloads": 0,
         "cache_reuse_downloads": 0,
         "attempts": 0,
+        "verify_rejects": 0,
+        "verify_skipped": False,
     }
-
     has_any_provider = bool(api_key) or bool(pixabay_api_key) or enable_mixkit
     if not has_any_provider:
         if meta_out is not None:
@@ -726,7 +746,7 @@ def fetch_stock_clips(
     newly_used_ids = []
 
     downloaded = []
-    max_attempts = max(count * 4, 12)
+    max_attempts = max(count * 4, 12) + (max_rejects if verify_fn else 0)
     attempt = 0
     while len(downloaded) < count and attempt < max_attempts:
         raw = _next_keyword(keywords, attempt)
@@ -758,7 +778,39 @@ def fetch_stock_clips(
         provider, video_id, video_file_url, reused = hit
         clip_num = start_index + len(downloaded)
         clip_path = output / f"clip_{clip_num}.mp4"
-        _download_file(video_file_url, clip_path)
+        try:
+            _download_file(video_file_url, clip_path)
+        except Exception as dl_exc:
+            clip_path.unlink(missing_ok=True)
+            meta["download_errors"] = int(meta.get("download_errors", 0)) + 1
+            if video_id is not None:
+                newly_used_ids.append(_clip_id(provider, video_id))
+            print(
+                f"[stock] '{keyword}' — klip indirilemedi ({dl_exc}); sıradaki aday.",
+                flush=True,
+            )
+            continue
+
+        if verify_fn is not None and meta["verify_rejects"] < max_rejects:
+            try:
+                ok = verify_fn(keyword, clip_path)
+            except Exception as exc:
+                print(f"[stock] görsel alaka kapısı hatası ({exc}) — kabul (fail-open).", flush=True)
+                ok = True
+            if not ok:
+                clip_path.unlink(missing_ok=True)
+                meta["verify_rejects"] += 1
+                if video_id is not None:
+                    # Aynı alakasız klip bir sonraki turda tekrar seçilmesin.
+                    newly_used_ids.append(_clip_id(provider, video_id))
+                print(
+                    f"[stock] '{keyword}' — klip VLM kapısından RED; sıradaki aday.",
+                    flush=True,
+                )
+                continue
+        elif verify_fn is not None:
+            meta["verify_skipped"] = True
+
         downloaded.append(str(clip_path))
         meta["providers"].append(provider)
         meta["scene_relevance"].append(
@@ -1346,9 +1398,17 @@ def _search_mixkit_video(
 
 
 def _download_file(url: str, destination: Path) -> None:
-    kwargs = {"timeout": 60}
-    if "mixkit.co" in (url or ""):
-        kwargs["headers"] = _MIXKIT_UA
-    response = session.get(url, **kwargs)
-    response.raise_for_status()
-    destination.write_bytes(response.content)
+    """Stok klip indirmesi — SSRF korumalı safe_download üzerinden.
+
+    Eski desen (ham `session.get` + `.content`) yerine: her yönlendirme adımı
+    doğrulanır, özel IP aralıkları reddedilir ve gövde 80 MB ile sınırlanır.
+    Mixkit için UA başlığı korunur.
+    """
+    headers = _MIXKIT_UA if "mixkit.co" in (url or "") else None
+    safe_http_download(
+        url,
+        headers=headers,
+        timeout=60,
+        max_bytes=MAX_DOWNLOAD_BYTES,
+        dest=destination,
+    )

@@ -44,9 +44,14 @@ def _search_response(link):
 
 
 def _download_response(content):
+    # safe_http_download akışına uygun mock: is_redirect/headers/iter_content.
+    # (Eski `content=b"..."` şekli ham session.get içindi; _download_file artık
+    # app.safe_download üzerinden indiriyor.)
     resp = Mock()
     resp.raise_for_status = Mock()
-    resp.content = content
+    resp.is_redirect = False
+    resp.headers = {}
+    resp.iter_content = Mock(return_value=[content])
     return resp
 
 
@@ -85,10 +90,12 @@ def test_fetch_stock_clips_cycles_through_keywords(mock_get, tmp_path):
     )
 
     assert len(result) == 2
+    # Indirme cagrilarinin params=None olabilecegi icin filtre degeri kontrolu:
+    # (safe_http_download params=None ile cagiriyor, arama cagrilarinda dict var.)
     queries = [
         c.kwargs["params"]["query"]
         for c in mock_get.call_args_list
-        if "params" in c.kwargs
+        if c.kwargs.get("params")
     ]
     assert queries == ["flamingo", "wetland"]
 
@@ -357,7 +364,7 @@ def test_fetch_stock_clips_persists_newly_used_ids(mock_get, tmp_path):
     state_path = str(tmp_path / "used_clips.json")
     mock_get.side_effect = [
         _multi_video_response([_portrait_video(42, "https://example.com/x.mp4")]),
-        Mock(raise_for_status=Mock(), content=b"BYTES"),
+        _download_response(b"BYTES"),
     ]
 
     fetch_stock_clips(
@@ -441,4 +448,72 @@ def test_search_mixkit_video_extracts_mp4_urls(mock_get):
     assert vid == "mixkit-clock-123"
     assert url.endswith("mixkit-clock-123.mp4")
     assert reused is False
+
+
+# --- Sahne sorgusu türetimi: görsel prompt önceliği -------------------------
+
+
+def test_derived_scene_query_prefers_visual_prompt_subjects():
+    """Senaryo cümlesi anlatıdır; arama görsel prompt'un somut öznelerinden
+    üretilmeli — yoksa soyut keyword'ler alakasız b-roll getirir."""
+    from app.stock_media import resolve_scene_queries
+
+    queries = resolve_scene_queries(
+        scene_count=1,
+        topic="Rolex",
+        script="The truly wealthy never raise their voice.",
+        visual_prompts=[
+            "Cinematic macro shot of a Rolex crown logo on a Geneva watchmaker "
+            "bench, chiaroscuro lighting, photorealistic"
+        ],
+    )
+
+    low = queries[0].lower()
+    assert any(
+        token in low for token in ("geneva", "watchmaker", "crown", "logo")
+    ), queries[0]
+
+
+def test_derived_scene_query_uses_sentence_without_visual_prompt():
+    from app.stock_media import resolve_scene_queries
+
+    queries = resolve_scene_queries(
+        scene_count=1,
+        topic="De Beers diamonds",
+        script="Your engagement ring loses its value the moment you leave the store.",
+        visual_prompts=[],
+    )
+
+    low = queries[0].lower()
+    assert "engagement" in low or "ring" in low, queries[0]
+
+
+@patch("app.stock_media.session.get")
+def test_fetch_stock_clips_skips_failed_download_and_tries_next_candidate(mock_get, tmp_path):
+    from app.safe_download import SafeDownloadError
+
+    bad_dl = Mock()
+    bad_dl.raise_for_status = Mock(side_effect=SafeDownloadError("max_size_exceeded"))
+    bad_dl.is_redirect = False
+    bad_dl.headers = {}
+
+    mock_get.side_effect = [
+        _multi_video_response([_portrait_video(10, "https://example.com/huge.mp4")]),
+        bad_dl,
+        _multi_video_response([_portrait_video(11, "https://example.com/good.mp4")]),
+        _download_response(b"OKVIDEO"),
+    ]
+    meta = {}
+    result = fetch_stock_clips(
+        ["watchmaker"],
+        count=1,
+        api_key="fake-key",
+        output_dir=str(tmp_path),
+        enable_mixkit=False,
+        fallback_on_empty=False,
+        meta_out=meta,
+    )
+    assert result == [str(tmp_path / "clip_0.mp4")]
+    assert (tmp_path / "clip_0.mp4").read_bytes() == b"OKVIDEO"
+    assert meta.get("download_errors") == 1
 
