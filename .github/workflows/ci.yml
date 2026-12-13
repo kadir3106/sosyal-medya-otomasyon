@@ -34,6 +34,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -r requirements-verify.txt
+          pip install -r requirements-studio.txt
 
       # No .env is present here, which is the point: tests/conftest.py keeps the suite
       # hermetic (legacy pipeline mode, stubbed refine_script, external network blocked,
@@ -50,7 +51,8 @@ jobs:
       # ağ/isteğe bağlı yollar). Fazlası = bir bağımlılık kayboldu = kırmızı.
       - name: Run tests
         run: |
-          pytest tests -q -rs --no-header > pytest_out.txt 2>&1; status=$?
+          # `|| status=$?`: bash -e altında pytest hatası çıktıyı basmadan adımı öldürüyordu.
+          status=0; pytest tests -q -rs --no-header > pytest_out.txt 2>&1 || status=$?
           tail -6 pytest_out.txt
           # Kapi Python ile: grep/locale'e bagimli degil.
           # KRITIK: ozet satiri HIC okunamazsa kapi YESIL olmamali. Aksi halde

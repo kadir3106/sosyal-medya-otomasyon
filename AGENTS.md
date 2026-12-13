@@ -52,6 +52,7 @@ Lint is deliberately narrow: only undefined names/syntax/comparison bugs. Do not
   - `requirements-tts.txt` → `--build-arg INSTALL_TTS=1` (Kokoro; `TTS_PROVIDER=kokoro`)
   - `requirements-whisper.txt` → `--build-arg INSTALL_WHISPER=1` (subtitle timing; `SUBTITLE_PROVIDER=whisper`)
   - `requirements-verify.txt` → CI only (leak-rotation tests)
+  - `requirements-studio.txt` → CI only (numpy/opencv for `documentary_studio` 2.5D layer test)
 - `MEDIA_DIR=/data/media` is the container path; host runs use a different dir. Runtime output under any `video-output/` is gitignored — never commit media, logs, `jobs.db`, or session files.
 - Publishing requires either human Telegram approval (`--director`, the default in `scripts/run_daily.bat`) or `ALLOW_AUTONOMOUS_PUBLISH=true`. Turning the flag on publishes `public` to YouTube irreversibly.
 
