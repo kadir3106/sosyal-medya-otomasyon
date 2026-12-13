@@ -386,6 +386,22 @@ def _generate_video_sync(job_id: str, topic: str | None = None) -> dict:
             seconds=round(time.monotonic() - stage_started, 1),
         )
 
+        # Opt-in altyazı zamanlaması: SUBTITLE_PROVIDER=whisper → sesi yeniden
+        # transkribe edip kelime zamanlarını doğrular (TTS tahminleri yerine).
+        # Kurulu değilse/hata verirse mevcut zamanlamalar korunur (fail-open).
+        if (getattr(config, "SUBTITLE_PROVIDER", "tts") or "tts").lower() == "whisper":
+            from app.whisper_timing import transcribe_word_timings
+
+            whisper_words = transcribe_word_timings(
+                audio_path, language=config.VIDEO_LANG
+            )
+            if whisper_words:
+                word_boundaries = whisper_words
+                log_event(
+                    job_id, "subtitle_timing",
+                    source="whisper", word_count=len(whisper_words),
+                )
+
         # TikTok / Reels tarzı dinamik kelime vurgulamalı altyazı + hook overlay.
         # Director açıkken Hook Director planı clip fetch sonrası ASS'i yeniden yazar
         # (kısa punch + karaoke gecikmesi); legacy yol aynı kalır.
@@ -742,6 +758,13 @@ def _generate_video_sync(job_id: str, topic: str | None = None) -> dict:
                     visual_prompts=visual_prompts or [],
                     visual_keywords=visual_keywords,
                 )
+                # Görsel alaka kapısı (bayrakla kapalı, fail-open): alakasız
+                # stok klipleri VLM reddeder, sıradaki aday denenir.
+                from app.stock_gate import maybe_scene_verifier
+
+                scene_verify = maybe_scene_verifier(
+                    job_id=job_id, work_dir=work_dir
+                )
                 clip_paths = fetch_stock_clips(
                     scene_queries,
                     count=scene_count,
@@ -754,6 +777,7 @@ def _generate_video_sync(job_id: str, topic: str | None = None) -> dict:
                     allow_used_id_reuse=False,
                     fallback_on_empty=False,
                     meta_out=visual_stats,
+                    verify_fn=scene_verify,
                 )
                 log_event(
                     job_id, "clips_fetched",
