@@ -1,9 +1,11 @@
-# `app/documentary_studio.py` 2.5D katman ayırma (`extract_25d_layers`) için.
-# Ana imaja DAHİL DEĞİL: modül deneysel, üretim yoluna bağlı değil ve
-# numpy/cv2'yi yalnız fonksiyon içinde import ediyor.
-# CI test job'ı kurar; yoksa tests/test_documentary_studio.py toplanamaz.
+# Deneysel belgesel yolu testleri için (CI kurar; ana imaja DAHİL DEĞİL):
+#   - `app/documentary_studio.py` 2.5D katman ayırma (`extract_25d_layers`): numpy, opencv
+#   - `app/tts.py` `synthesize_documentary_segments` WAV yazımı: numpy, soundfile
+# Bu modüller paketleri yalnız fonksiyon içinde import ediyor; üretim yolu kullanmıyor.
+# Yoksa tests/test_documentary_studio.py toplanamaz ve test_tts.py'de 1 test düşer.
 #
 # Kullanım:
 #     pip install -r requirements.txt -r requirements-studio.txt
 numpy==2.2.6
 opencv-python-headless==4.13.0.92
+soundfile==0.12.1
