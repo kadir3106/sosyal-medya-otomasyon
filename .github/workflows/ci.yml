@@ -52,8 +52,8 @@ jobs:
       - name: Run tests
         run: |
           # `|| status=$?`: bash -e altında pytest hatası çıktıyı basmadan adımı öldürüyordu.
-          status=0; pytest tests -q -rs --no-header > pytest_out.txt 2>&1 || status=$?
-          tail -6 pytest_out.txt
+          status=0; pytest tests -q -rfEs --no-header > pytest_out.txt 2>&1 || status=$?
+          grep -E "^(FAILED|ERROR) " pytest_out.txt || true; tail -6 pytest_out.txt
           # Kapi Python ile: grep/locale'e bagimli degil.
           # KRITIK: ozet satiri HIC okunamazsa kapi YESIL olmamali. Aksi halde
           # cikti formati degistiginde (veya dosya UTF-16 yazildiginda — Windows'ta
