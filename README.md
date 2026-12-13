@@ -8,6 +8,21 @@ Uygulama planı: `docs/superpowers/plans/2026-09-03-sosyal-medya-video-otomasyon
 - **Daily path (production):** Python + **FFmpeg** in `video-worker/` (`app/pipeline.py` → `render.py` / `split_screen.py`), scheduled by n8n → Telegram approval → `/publish`.
 - **Remotion (`remotion-pipeline/`):** **experimental / host-only.** Not in `docker-compose.yml`. Use `/render-remotion` only for experiments; do not rely on it for the daily cron.
 
+## Operatör konsolu: `/studio`
+
+`docker compose up -d video-worker` sonrası **http://127.0.0.1:8000/studio** — onay bekleyen işi
+(Screening Room), üretim tetiklemeyi (Production Deck), haftalık analizi ve platform kimlik
+durumunu tek sayfada gösterir. Tek dosyadır (`video-worker/app/static/studio.html`), yeni
+bağımlılık gerektirmez; yalnız yerel çalışır (tünel sadece `GET /media/*` geçirir).
+
+İsteğe bağlı kalite katmanları (varsayılan kapalı):
+
+| Özellik | Açmak için |
+| --- | --- |
+| VLM görsel-alaka kapısı (stock) | `.env`: `VISUAL_VERIFIER_ENABLED=true` + `GROQ_API_KEY` |
+| Kokoro TTS | `docker compose build --build-arg INSTALL_TTS=1 video-worker` + `TTS_PROVIDER=kokoro` |
+| whisper altyazı zamanlaması | `--build-arg INSTALL_WHISPER=1` + `SUBTITLE_PROVIDER=whisper` |
+
 ## Geliştirme
 
 Testleri çalıştırmak için:

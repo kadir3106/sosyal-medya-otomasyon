@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from app.analytics import build_weekly_report
@@ -249,6 +249,29 @@ def health():
         out["pipeline"] = pipeline_mode_diagnostics()
     except Exception:
         pass
+    # Görsel-alaka kapısı durumu (stock yolu). Additive alan: operatör neden
+    # kapının etkisiz olduğunu (bayrak kapalı / VLM anahtarı yok) görebilsin.
+    try:
+        from app.stock_gate import stock_verifier_enabled
+
+        gate: dict = {"enabled": stock_verifier_enabled()}
+        if gate["enabled"]:
+            from app.documentary_v2.verifier.remote_vlm import RemoteVLMVerifier
+
+            gate["vlm_available"] = bool(
+                RemoteVLMVerifier(timeout=config.VISUAL_VERIFIER_TIMEOUT).available
+            )
+        out["visual_gate"] = gate
+    except Exception:
+        pass
+    # Etkin üretim ayarları — /studio Sistem görünümü bunları gösterir. Sır yok.
+    out["runtime"] = {
+        "visual_engine": config.VISUAL_ENGINE,
+        "tts_provider": config.TTS_PROVIDER,
+        "subtitle_provider": config.SUBTITLE_PROVIDER,
+        "voice_rate": config.VIDEO_VOICE_RATE,
+        "format": config.VIDEO_FORMAT,
+    }
     return out
 
 
@@ -437,6 +460,19 @@ def get_pending():
     if payload is None:
         raise HTTPException(status_code=404, detail="no pending job")
     return payload
+
+
+# Director's Command Center — tek dosyalık kontrol masası. Tailwind/Alpine/Lucide
+# CDN'lerinden yüklenir; yeni pip/npm bağımlılığı yok. Tünel yalnızca GET /media/*
+# geçirdiği için bu sayfa internete açılmaz (docker-compose.yml, caddy/Caddyfile).
+_STUDIO_PAGE = Path(__file__).resolve().parent / "static" / "studio.html"
+
+
+@app.get("/studio")
+def studio_page():
+    if not _STUDIO_PAGE.is_file():
+        raise HTTPException(status_code=500, detail="studio page missing")
+    return HTMLResponse(_STUDIO_PAGE.read_text(encoding="utf-8"))
 
 
 @app.get("/media/{filename}")
