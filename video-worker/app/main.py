@@ -10,26 +10,35 @@ import asyncio
 import contextlib
 import json
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from app.analytics import build_weekly_report
 from app.catchup import mark_run_today, maybe_catch_up
 from app.config import config
 from app.daily_digest import run_digest_loop
-from app.errors import AllPlatformsFailedError
+from app.errors import (
+    AllPlatformsFailedError,
+    AlreadyPublishedError,
+    ArtifactChangedError,
+    PublishOutcomeUnknownError,
+    QualityGateError,
+)
 from app.image_gen import generate_image_content, render_card
 from app import jobs as job_store
 from app.joblog import log_event
 from app.pitch_gen import generate_pitches
 from app.pipeline import generate_video, _generate_video_sync
-from app.publish_log import append_publish_log
+from app.publish_log import append_publish_log, build_publish_entry
+from app import publish_quality, publish_status
+from app.publish_recovery import run_recovery_loop
 from app.publishers.linkedin import upload_to_linkedin
 from app.publishers.meta import upload_to_facebook, upload_to_instagram
 from app.publishers.pinterest import upload_to_pinterest
@@ -37,12 +46,15 @@ from app.publishers.threads import upload_to_threads
 from app.publishers.tiktok import upload_to_tiktok
 from app.publishers.x import upload_to_x, upload_video_to_x
 from app.publishers.youtube import upload_to_youtube
-from app.telegram_bot import run_poller, send_pitches_message
+from app.telegram_bot import run_poller, send_message, send_pitches_message
 from app.topics import release_topic, select_next_topic
 from app.trends import fetch_trends
 
-# Per-platform upload timeout (seconds) for parallel fan-out.
-_PUBLISH_TIMEOUT_SECONDS = 300
+# Per-platform upload budget for the parallel fan-out. Must stay ABOVE the largest
+# single-request timeout any publisher uses, or the budget cuts a request that was
+# still inside its own limit and reports a false "unknown". youtube/tiktok/meta
+# upload the video body with timeout=600, so 600 + 60s of slack for the other calls.
+_PUBLISH_TIMEOUT_SECONDS = 660
 _PUBLISH_WORKERS = 4
 
 
@@ -50,9 +62,20 @@ def _is_configured(val) -> bool:
     return isinstance(val, str) and bool(val.strip())
 
 
+def _payload_hook(payload: dict) -> str:
+    quality = payload.get("quality")
+    quality_hook = quality.get("hook") if isinstance(quality, dict) else ""
+    return str(payload.get("hook") or quality_hook or "").strip()
+
+
 def _run_generate_sync(topic: str | None = None):
-    job_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    mark_run_today(str(Path(config.MEDIA_DIR) / "last_video_run.txt"))
+    media_dir = Path(config.MEDIA_DIR)
+    # Telegram "tekrar dene" ve açılış yakalama buraya geliyor; guard'sız
+    # bırakılırsa zamanlanmış bir üretimin üstüne ikinci bir üretim biner.
+    job_id = job_store.claim_new_job(media_dir, kind="video", topic=topic)
+    if job_id is None:
+        raise RuntimeError("A generation is already in progress — refusing to start another one.")
+    mark_run_today(str(media_dir / "last_video_run.txt"))
     return _generate_video_sync(job_id, topic=topic)
 
 
@@ -73,6 +96,45 @@ async def _run_catch_up() -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # Etkin çalışma dizini ve eksik zorunlu anahtarlar loglanır: MEDIA_DIR host
+    # ve konteynerde farklı olabiliyor, "hangi dosya nereye yazıldı" sorusu
+    # ancak bu satırla cevaplanıyor. Eksik anahtar uyarıdır, çıkış değil —
+    # görsel kart akışı Telegram olmadan da çalışır.
+    missing = [
+        name
+        for name, val in (
+            ("OPENROUTER_API_KEY", config.OPENROUTER_API_KEY),
+            ("TELEGRAM_BOT_TOKEN", config.TELEGRAM_BOT_TOKEN),
+            ("TELEGRAM_CHAT_ID", config.TELEGRAM_CHAT_ID),
+            ("PEXELS_API_KEY", config.PEXELS_API_KEY),
+        )
+        if not _is_configured(val)
+    ]
+    print(
+        f"[main] MEDIA_DIR={config.MEDIA_DIR} VIDEO_LANG={config.VIDEO_LANG} "
+        f"missing_required={','.join(missing) or '-'}",
+        flush=True,
+    )
+
+    # Stage A: explicit pipeline_mode diagnostics — no silent LEGACY_STOCK ambiguity.
+    try:
+        from app.documentary_v2 import (
+            pipeline_mode_diagnostics,
+            warn_if_legacy_stock,
+        )
+
+        diag = pipeline_mode_diagnostics()
+        print(
+            f"[main] pipeline_mode={diag['pipeline_mode']} "
+            f"DOCUMENTARY_ENGINE_V2={diag['documentary_engine_v2']} "
+            f"DIRECTOR_ENABLED={diag['director_enabled']} "
+            f"VISUAL_ENGINE={diag['visual_engine']}",
+            flush=True,
+        )
+        warn_if_legacy_stock()
+    except Exception as exc:
+        print(f"[main] pipeline_mode diagnostics failed: {exc}", flush=True)
+
     tasks = []
     if config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
         offset_path = str(Path(config.MEDIA_DIR) / "telegram_offset.json")
@@ -111,6 +173,26 @@ async def _lifespan(app: FastAPI):
         )
     else:
         print("[main] TELEGRAM_BOT_TOKEN/CHAT_ID boş — günlük özet başlatılmadı.", flush=True)
+
+    if config.PUBLISH_RECOVERY_ENABLED:
+        # Telegram yoksa da kurtarma çalışır: operatöre bildirim atlanır, iş
+        # durumu SQLite'ta güncellenir. requests çağrısı event loop'u bloklamasın.
+        notify = None
+        if config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
+            async def notify(message: str) -> None:
+                await asyncio.to_thread(
+                    send_message,
+                    config.TELEGRAM_BOT_TOKEN,
+                    config.TELEGRAM_CHAT_ID,
+                    message,
+                )
+
+        tasks.append(asyncio.create_task(run_recovery_loop(
+            config.MEDIA_DIR,
+            interval_seconds=config.PUBLISH_RECOVERY_INTERVAL_SECONDS,
+            max_attempts=config.PUBLISH_RECOVERY_MAX_ATTEMPTS,
+            notify=notify,
+        )))
 
     yield
 
@@ -152,11 +234,45 @@ class PublishRequest(BaseModel):
     image_path: str = ""
     image_filename: str = ""
     caption: str = ""
+    topic: str = ""
+    hook: str = ""
+    # Onaylanan dosyanın içerik özeti (pipeline yazar). Yoksa doğrulama atlanır.
+    video_sha256: str = ""
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    out = {"status": "ok"}
+    try:
+        from app.documentary_v2 import pipeline_mode_diagnostics
+
+        out["pipeline"] = pipeline_mode_diagnostics()
+    except Exception:
+        pass
+    # Görsel-alaka kapısı durumu (stock yolu). Additive alan: operatör neden
+    # kapının etkisiz olduğunu (bayrak kapalı / VLM anahtarı yok) görebilsin.
+    try:
+        from app.stock_gate import stock_verifier_enabled
+
+        gate: dict = {"enabled": stock_verifier_enabled()}
+        if gate["enabled"]:
+            from app.documentary_v2.verifier.remote_vlm import RemoteVLMVerifier
+
+            gate["vlm_available"] = bool(
+                RemoteVLMVerifier(timeout=config.VISUAL_VERIFIER_TIMEOUT).available
+            )
+        out["visual_gate"] = gate
+    except Exception:
+        pass
+    # Etkin üretim ayarları — /studio Sistem görünümü bunları gösterir. Sır yok.
+    out["runtime"] = {
+        "visual_engine": config.VISUAL_ENGINE,
+        "tts_provider": config.TTS_PROVIDER,
+        "subtitle_provider": config.SUBTITLE_PROVIDER,
+        "voice_rate": config.VIDEO_VOICE_RATE,
+        "format": config.VIDEO_FORMAT,
+    }
+    return out
 
 
 @app.get("/health/tokens")
@@ -216,22 +332,36 @@ def discover_ideas():
     return {"status": "ok", "pitches": pitches}
 
 
+def _conflict_detail(media_dir: Path) -> str:
+    """409 gövdesini gerçek duruma göre ayırır.
+
+    `has_blocking_job` hem `generating` hem `awaiting_approval` için True dönüyor;
+    ikisine aynı "Telegram'dan çöz" mesajını vermek operatörü var olmayan bir
+    onaya yönlendiriyordu.
+    """
+    if (media_dir / "pending.json").is_file() or job_store.get_awaiting_approval(media_dir):
+        return (
+            "A video is already pending approval — resolve it via "
+            "Telegram before generating a new one."
+        )
+    return "A generation is already in progress — try again shortly."
+
+
 @app.post("/generate")
 async def generate(req: GenerateRequest | None = None):
     media_dir = Path(config.MEDIA_DIR)
-    pending_path = media_dir / "pending.json"
-    if pending_path.is_file() or job_store.has_blocking_job(media_dir):
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "A video is already pending approval — resolve it via "
-                "Telegram before generating a new one."
-            ),
-        )
+    topic = req.topic if req else None
+
+    # Guard + job creation must be ONE atomic step: this endpoint awaits
+    # generate_video, which hands the work to a thread and frees the event loop.
+    # A separate check-then-create let a second request pass the guard and start
+    # a second pipeline (measured: two concurrent POSTs, both 200, pipeline ran
+    # twice). claim_new_job is a single conditional INSERT, so only one wins.
+    job_id = job_store.claim_new_job(media_dir, kind="video", topic=topic)
+    if job_id is None:
+        raise HTTPException(status_code=409, detail=_conflict_detail(media_dir))
 
     mark_run_today(str(media_dir / "last_video_run.txt"))
-    job_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    topic = req.topic if req else None
     try:
         return await generate_video(job_id, topic=topic)
     except Exception as exc:
@@ -259,25 +389,29 @@ async def render_remotion_endpoint(req: RemotionRequest | None = None):
 @app.post("/generate-image")
 async def generate_image():
     media_dir = Path(config.MEDIA_DIR)
-    pending_path = media_dir / "pending.json"
-    if pending_path.is_file() or job_store.has_blocking_job(media_dir):
-        raise HTTPException(
-            status_code=409,
-            detail=(
+    state_path = str(media_dir / "used_image_topics.json")
+
+    # Same TOCTOU guard as /generate. This body has no real `await` today, so the
+    # event loop happens to serialise it (measured: 0 concurrent invocations), but
+    # the check-then-create shape is identical and must not depend on that.
+    job_id = job_store.claim_new_job(media_dir, kind="image")
+    if job_id is None:
+        if (media_dir / "pending.json").is_file() or job_store.get_awaiting_approval(media_dir):
+            detail = (
                 "A job is already pending approval — resolve it via "
                 "Telegram before generating a new one."
-            ),
-        )
+            )
+        else:
+            detail = "A generation is already in progress — try again shortly."
+        raise HTTPException(status_code=409, detail=detail)
 
     mark_run_today(str(media_dir / "last_image_run.txt"))
-    job_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    state_path = str(media_dir / "used_image_topics.json")
     topic = None
     try:
-        topic = select_next_topic(config.IMAGE_TOPICS_PATH, state_path)
-        job_store.create_job(
-            media_dir, job_id, kind="image", state="generating", topic=topic
+        topic = select_next_topic(
+            config.IMAGE_TOPICS_PATH, state_path, media_dir=str(media_dir)
         )
+        job_store.update_job(media_dir, job_id, topic=topic)
         content = generate_image_content(topic, api_key=config.OPENROUTER_API_KEY)
 
         image_filename = f"{job_id}.png"
@@ -328,6 +462,19 @@ def get_pending():
     return payload
 
 
+# Director's Command Center — tek dosyalık kontrol masası. Tailwind/Alpine/Lucide
+# CDN'lerinden yüklenir; yeni pip/npm bağımlılığı yok. Tünel yalnızca GET /media/*
+# geçirdiği için bu sayfa internete açılmaz (docker-compose.yml, caddy/Caddyfile).
+_STUDIO_PAGE = Path(__file__).resolve().parent / "static" / "studio.html"
+
+
+@app.get("/studio")
+def studio_page():
+    if not _STUDIO_PAGE.is_file():
+        raise HTTPException(status_code=500, detail="studio page missing")
+    return HTMLResponse(_STUDIO_PAGE.read_text(encoding="utf-8"))
+
+
 @app.get("/media/{filename}")
 def get_media(filename: str):
     if "/" in filename or "\\" in filename or ".." in filename:
@@ -365,24 +512,118 @@ def _run_upload_task(name: str, fn, *args, **kwargs) -> dict:
 
 
 def _run_parallel_uploads(tasks: list[tuple[str, object, tuple, dict]]) -> list[dict]:
-    """Fan-out platform uploads with per-task timeouts. tasks: (platform, fn, args, kwargs)."""
+    """Fan-out platform uploads. tasks: (platform, fn, args, kwargs).
+
+    Pool shutdown is deliberately NOT used: `with ThreadPoolExecutor(...)` calls
+    shutdown(wait=True) on exit, so a fut.result(timeout=...) expiry still blocks
+    until the worker finishes. The upload then really happened while we reported
+    "unknown", which sent operators chasing a phantom. Instead we wait a real
+    deadline and read the settled result — a genuine timeout stays "unknown".
+    """
     if not tasks:
         return []
+    pool = ThreadPoolExecutor(max_workers=min(_PUBLISH_WORKERS, len(tasks)))
     by_name: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=min(_PUBLISH_WORKERS, len(tasks))) as pool:
+    try:
         futures = {
             pool.submit(_run_upload_task, name, fn, *args, **kwargs): name
             for name, fn, args, kwargs in tasks
         }
+        deadline = time.monotonic() + _PUBLISH_TIMEOUT_SECONDS
         for fut, name in futures.items():
             try:
-                by_name[name] = fut.result(timeout=_PUBLISH_TIMEOUT_SECONDS)
+                by_name[name] = fut.result(
+                    timeout=max(0.0, deadline - time.monotonic())
+                )
+            except FutureTimeoutError:
+                by_name[name] = {
+                    "platform": name,
+                    "status": "unknown",
+                    "error": (
+                        f"upload did not finish within {_PUBLISH_TIMEOUT_SECONDS}s; "
+                        "outcome unknown — check the platform before retrying"
+                    ),
+                }
             except Exception as exc:
                 by_name[name] = {"platform": name, "status": "error", "error": str(exc)}
+    finally:
+        # Do not block on stragglers: their outcome is already recorded as unknown.
+        pool.shutdown(wait=False)
     return [
         by_name.get(name, {"platform": name, "status": "error", "error": "missing"})
         for name, _, _, _ in tasks
     ]
+
+
+def _make_inflight_recorder(media_dir: Path, job_id: str, platform: str):
+    """Yayıncıya verilecek `on_inflight` kancası.
+
+    Kanca, platform kimliğini üretilir üretilmez diske yazıyor. Timeout sonrası
+    durum sorgusunun tek dayanağı bu kayıt: `upload_to_*` dönmediği için kimlik
+    başka hiçbir yerde yok (bkz. app/publish_status.py).
+    """
+
+    def record(identity: dict) -> None:
+        publish_status.record_inflight(media_dir, job_id, platform, identity)
+
+    return record
+
+
+def _verify_approved_artifact(payload: dict) -> None:
+    """Onaylanan dosyanın hâlâ aynı dosya olduğunu doğrular.
+
+    job_id saniye çözünürlüklü olduğu için aynı ad üzerine yeni bir render
+    yazılabilir. Onay payload'ında özet varsa ve dosya artık uyuşmuyorsa yayın
+    reddedilir. Özet yoksa (legacy/curl akışı) yayın engellenmez.
+    """
+    expected = payload.get("video_sha256")
+    if not expected:
+        return
+    path = (
+        payload.get("split_screen_path")
+        or payload.get("video_path")
+        or payload.get("image_path")
+        or ""
+    )
+    if not path or not Path(path).is_file():
+        raise ArtifactChangedError(
+            str(payload.get("job_id") or ""), "onaylanan dosya artık yok"
+        )
+    from app.publish_log import file_sha256
+
+    if file_sha256(path) != expected:
+        raise ArtifactChangedError(
+            str(payload.get("job_id") or ""), "dosya içeriği onaydan sonra değişti"
+        )
+
+
+def _verify_publishable_quality(payload: dict, kind: str) -> None:
+    """Yayın öncesi teknik kalite kapısı.
+
+    Hash doğrulaması "onayladığım dosya mı?" sorusunu yanıtlar; bu kontrol
+    "yayınlanabilir bir dosya mı?" sorusunu. Önceden ikincisi hiç sorulmuyordu:
+    diskte süresi 0, sesi boş veya yarım yazılmış bir MP4 onaylandığı sürece
+    yayınlanabiliyordu (yol haritası hedefi: sessiz/bozuk video yayını = 0).
+
+    Görsel kartlar atlanır — onlarda ses akışı beklenmiyor.
+    """
+    if kind != "video":
+        return
+
+    # Onayla aynı dosya: `video_sha256` hangi dosya üzerinden hesaplandıysa o.
+    path = payload.get("split_screen_path") or payload.get("video_path") or ""
+    quality = payload.get("quality") or {}
+    verdict = publish_quality.evaluate(
+        path, bgm_silence=bool(quality.get("bgm_silence"))
+    )
+    if not verdict.ok:
+        log_event(
+            job_id=str(payload.get("job_id") or ""),
+            stage="quality_gate_rejected",
+            reason=verdict.reason,
+            **{k: v for k, v in verdict.to_dict().items() if k != "reason"},
+        )
+        raise QualityGateError(str(payload.get("job_id") or ""), verdict.reason)
 
 
 def _run_publish(payload: dict) -> dict:
@@ -390,8 +631,29 @@ def _run_publish(payload: dict) -> dict:
     job_id = Path(payload.get("video_filename") or payload.get("image_filename") or "unknown").stem
     media_dir = Path(config.MEDIA_DIR)
 
+    # Verify first: a mismatch must not consume the publish claim and strand the job.
+    _verify_approved_artifact(payload)
+    _verify_publishable_quality(payload, kind)
+
+    # Claim before any upload: a duplicate /publish would post publicly twice.
+    if not job_store.claim_for_publish(media_dir, job_id, kind=kind):
+        raise AlreadyPublishedError(job_id, job_store.get_job(media_dir, job_id)["state"])
+
+    try:
+        return _publish_claimed(payload, kind, job_id, media_dir)
+    except (PublishOutcomeUnknownError, AllPlatformsFailedError):
+        raise  # Both already recorded a terminal state plus their own operator guidance.
+    except Exception:
+        # Unexpected crash (bug, disk error, a publisher raising outside the
+        # worker pool). claim_for_publish now *creates* the row for legacy flows,
+        # so leaving it in 'publishing' would make /generate 409 forever. 'failed'
+        # stays claimable, so a retry still works.
+        job_store.mark_failed(media_dir, job_id, "publish_crashed")
+        raise
+
+
+def _publish_claimed(payload: dict, kind: str, job_id: str, media_dir: Path) -> dict:
     if kind == "image":
-        job_store.update_job(media_dir, job_id, state="publishing")
         tasks = [
             (
                 "x",
@@ -436,8 +698,6 @@ def _run_publish(payload: dict) -> dict:
             or payload.get("video_filename", "")
         )
 
-        job_store.update_job(media_dir, job_id, state="publishing")
-
         tasks = [
             (
                 "youtube",
@@ -452,6 +712,7 @@ def _run_publish(payload: dict) -> dict:
                     "refresh_token": config.YOUTUBE_REFRESH_TOKEN,
                     "thumbnail_path": payload.get("thumbnail_path", ""),
                     "pinned_comment": payload.get("pinned_comment", ""),
+                    "on_inflight": _make_inflight_recorder(media_dir, job_id, "youtube"),
                 },
             ),
             (
@@ -464,6 +725,9 @@ def _run_publish(payload: dict) -> dict:
                     "client_secret": config.TIKTOK_CLIENT_SECRET,
                     "token_path": config.TIKTOK_TOKEN_PATH,
                     "audited": config.TIKTOK_AUDITED,
+                    # publish_id, büyük gövde yüklenmeden önce diske yazılır:
+                    # timeout tam o arada oluşuyor ve kimlik başka yerde yok.
+                    "on_inflight": _make_inflight_recorder(media_dir, job_id, "tiktok"),
                 },
             ),
             (
@@ -545,27 +809,76 @@ def _run_publish(payload: dict) -> dict:
             platform=r["platform"], status=r["status"], error=r.get("error"),
         )
 
-    entry = {
-        "published_at": datetime.now(timezone.utc).isoformat(),
-        "title": entry_title,
-        "kind": kind,
-        "platforms": {r["platform"]: r for r in results},
-    }
-    append_publish_log(str(media_dir / "published_log.json"), entry)
+    entry = build_publish_entry(
+        job_id=job_id,
+        title=entry_title,
+        kind=kind,
+        results=results,
+        approved_sha256=payload.get("video_sha256", "") or "",
+        topic=payload.get("topic", "") or "",
+        hook=_payload_hook(payload),
+    )
 
     any_success = any(r["status"] == "success" for r in results)
+    any_unknown = any(r["status"] == "unknown" for r in results)
+
+    if any_unknown:
+        # Yükleme zaman aşımına uğradı ama thread çalışmaya devam etti:
+        # platformda yayınlanmış OLABİLİR. Yol haritası kuralı: körlemesine
+        # retry değil, ÖNCE DURUM SORGUSU.
+        #
+        # Ölçüm (eklemeden önce): sorgulanacak fonksiyon yoktu, `unknown` tek
+        # savunmaydı — operatör platformu elle kontrol etmek zorundaydı.
+        unknown_platforms = [r["platform"] for r in results if r["status"] == "unknown"]
+        queried = publish_status.query_all(media_dir, job_id, unknown_platforms)
+        for status in queried:
+            log_event(
+                job_id, "publish_status_query",
+                platform=status.platform, state=status.state, detail=status.detail,
+            )
+        entry["status_query"] = [s.to_dict() for s in queried]
+
+    # Kayıt her durumda yazılır (sorgu sonucu dahil): operatör "ne oldu?"
+    # sorusunun cevabını platformda değil, bu dosyada bulmalı.
+    append_publish_log(str(media_dir / "published_log.json"), entry)
+
+    if any_unknown:
+        if any(s.is_published for s in queried):
+            # GERÇEKTEN YAYINLANDI: bu bir başarıdır, hata değil. Retry
+            # sunmak (veya "bilinmiyor" demek) operatörü aynı videoyu ikinci
+            # kez yayınlamaya iterdi.
+            log_event(
+                job_id, "publish_recovered_after_timeout",
+                platforms=[s.platform for s in queried if s.is_published],
+            )
+            if cleanup_path:
+                _unlink_quietly(Path(cleanup_path))
+            for extra in cleanup_extra:
+                _unlink_quietly(Path(extra))
+            job_store.mark_done(media_dir, job_id)
+            job_store.clear_pending_mirror(media_dir, job_id)
+            publish_status.clear_inflight(media_dir, job_id)
+            return {"results": results, "status_query": entry["status_query"]}
+
+        # Sorgu yayınlandığını doğrulamadı (kimlik yok, hâlâ işliyor veya
+        # sorgulanamıyor): belirsizlik sürüyor, retry sunmuyoruz.
+        log_event(job_id, "publish_outcome_unknown", total=len(results))
+        job_store.mark_failed(media_dir, job_id, "publish_outcome_unknown")
+        job_store.clear_pending_mirror(media_dir, job_id)
+        raise PublishOutcomeUnknownError(job_id, results)
 
     if any_success:
-        Path(cleanup_path).unlink(missing_ok=True)
+        _unlink_quietly(Path(cleanup_path))
         for extra in cleanup_extra:
-            Path(extra).unlink(missing_ok=True)
+            _unlink_quietly(Path(extra))
         thumbnail_path = payload.get("thumbnail_path")
         if thumbnail_path:
-            Path(thumbnail_path).unlink(missing_ok=True)
+            _unlink_quietly(Path(thumbnail_path))
         # mark_done + clear mirror: clear_awaiting alone must cover publishing
         # (set above) so has_blocking_job does not 409 forever after success.
         job_store.mark_done(media_dir, job_id)
         job_store.clear_pending_mirror(media_dir, job_id)
+        publish_status.clear_inflight(media_dir, job_id)
         success_count = sum(1 for r in results if r["status"] == "success")
         log_event(job_id, "publish_complete", success_count=success_count, total=len(results))
         return {"results": results}
@@ -594,16 +907,43 @@ def _run_publish(payload: dict) -> dict:
     raise AllPlatformsFailedError(job_id, results)
 
 
+def _unlink_quietly(path: Path, *, attempts: int = 5) -> None:
+    """Delete `path`, tolerating a concurrent delete by another request.
+
+    `unlink(missing_ok=True)` only swallows FileNotFoundError. On Windows the
+    losing thread of two simultaneous unlinks gets PermissionError (WinError 5)
+    while the winner still holds the handle, so concurrent /cleanup calls
+    returned 500 for one caller (measured, 8 threads: 20/20 trials raised).
+
+    Checking `path.exists()` after the error is not enough — it races the same
+    way and still raised in 1/10 trials. So retry briefly: the winner finishes
+    within microseconds and the retry then sees FileNotFoundError. A genuinely
+    stuck file (locked by another process) still raises after the last attempt.
+    """
+    delay = 0.01
+    for attempt in range(1, attempts + 1):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if attempt == attempts:
+                raise
+            time.sleep(delay)
+            delay *= 2
+
+
 def _run_cleanup(filename: str) -> None:
     media_dir = Path(config.MEDIA_DIR)
     file_path = media_dir / filename
-    file_path.unlink(missing_ok=True)
+    _unlink_quietly(file_path)
     # Also drop split-screen sibling if present.
     pending = job_store.read_pending_payload(media_dir)
     if pending:
         split_name = pending.get("split_screen_filename")
         if split_name and split_name != filename:
-            (media_dir / split_name).unlink(missing_ok=True)
+            _unlink_quietly(media_dir / split_name)
         job_id = pending.get("job_id")
         if job_id:
             job_store.clear_awaiting(media_dir, job_id)
@@ -615,6 +955,16 @@ def _run_cleanup(filename: str) -> None:
 def publish(payload: PublishRequest):
     try:
         return _run_publish(payload.model_dump())
+    except AlreadyPublishedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ArtifactChangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except QualityGateError as exc:
+        # 422: dosya var ve onaylı, ama yayınlanabilir kalitede değil. Retry
+        # aynı dosyayla aynı sonucu verir — operatör yeniden üretmeli.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except PublishOutcomeUnknownError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
     except AllPlatformsFailedError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -629,6 +979,40 @@ def analytics_weekly():
             "refresh_token": config.YOUTUBE_REFRESH_TOKEN,
         },
         meta_creds={"page_access_token": config.META_PAGE_ACCESS_TOKEN},
+        # X, LinkedIn ve Pinterest i?in de ?l??m yap?l?yor; kimlik bilgisi
+        # yoksa o platformun sat?r? metriksiz kal?r (rapor d??mez).
+        x_creds={
+            "client_id": config.X_CLIENT_ID,
+            "client_secret": config.X_CLIENT_SECRET,
+            "refresh_token": config.X_REFRESH_TOKEN,
+        }
+        if _is_configured(config.X_REFRESH_TOKEN)
+        else None,
+        linkedin_creds={
+            "client_id": config.LINKEDIN_CLIENT_ID,
+            "client_secret": config.LINKEDIN_CLIENT_SECRET,
+            "refresh_token": config.LINKEDIN_REFRESH_TOKEN,
+            "author_urn": config.LINKEDIN_AUTHOR_URN,
+        }
+        if _is_configured(config.LINKEDIN_REFRESH_TOKEN)
+        else None,
+        pinterest_creds={
+            "client_id": config.PINTEREST_CLIENT_ID,
+            "client_secret": config.PINTEREST_CLIENT_SECRET,
+            "refresh_token": config.PINTEREST_REFRESH_TOKEN,
+        }
+        if _is_configured(config.PINTEREST_REFRESH_TOKEN)
+        else None,
+        tiktok_creds={
+            "client_key": config.TIKTOK_CLIENT_KEY,
+            "client_secret": config.TIKTOK_CLIENT_SECRET,
+            "token_path": config.TIKTOK_TOKEN_PATH,
+        }
+        if _is_configured(config.TIKTOK_CLIENT_KEY)
+        else None,
+        # Ölçülen metrikler bu dizindeki performance_ledger.json'a yazılır;
+        # verilmezse yayın kaydının yanına düşerdi ve defter ikiye bölünürdü.
+        media_dir=str(config.MEDIA_DIR),
     )
     return {"report": report}
 

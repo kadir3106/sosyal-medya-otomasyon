@@ -26,7 +26,9 @@ RHYTHM_TAIL_SLOTS = 2
 MIN_SCENE_DURATION = 1.2
 
 # Kesişme efektleri sırayla değişir — tek tip geçiş monotonluk yaratır.
-XFADE_TRANSITIONS = ("fade", "circleopen", "smoothleft", "fadeblack", "dissolve")
+# Sadece nötr/sinematik geçişler: "circleopen"/"smoothleft" gibi gösterişli
+# efektler videonu ucuz SMM-aracı hissi veriyordu (operatör geri bildirimi).
+XFADE_TRANSITIONS = ("fade", "fadeblack", "dissolve")
 
 # Bir klip tekrar kullanılmak zorunda kalırsa, aynı kareler yerine klibin
 # farklı bir anından kesilir (sn cinsinden ileri sarma adımları).
@@ -73,11 +75,10 @@ def _normalize_filter() -> str:
 
 
 def _zoompan_filter(clip_duration: float = CLIP_DURATION) -> str:
-    """Ken Burns: her karede zoom'u kademeli artıran zoompan zinciri.
+    """Ken Burns for STILLS only: gradual zoom via zoompan.
 
-    d=1 kritik: her giriş karesi için 1 çıktı üretir (süre/hız korunur; d>1
-    slow-motion yapar). Zoom, zoompan'ın kendi `zoom` state değişkeniyle
-    her karede ZOOM_STEP kadar büyür ve 1+ZOOM_MAX'ta tavanlar.
+    d=1: one output frame per input frame (no slow-mo). Do NOT use this on
+    live stock video — zoompan freezes frame 0 into a slideshow.
     """
     zoom_step = ZOOM_MAX / (clip_duration * FPS)
     max_zoom = 1 + ZOOM_MAX
@@ -86,6 +87,20 @@ def _zoompan_filter(clip_duration: float = CLIP_DURATION) -> str:
         f"d=1:"
         f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
         f"s={WIDTH}x{HEIGHT}:fps={FPS}"
+    )
+
+
+def _live_kenburns_filter(duration: float) -> str:
+    """Subtle zoom-in on motion video (stock clips) without freezing frames.
+
+    Scales each frame by up to ZOOM_MAX over the scene, then center-crops
+    back to 1080x1920. Uses scale eval=frame — not zoompan.
+    """
+    d = max(float(duration), 0.01)
+    return (
+        f"scale=w='iw*(1+{ZOOM_MAX}*min(t/{d:.3f}\\,1))':"
+        f"h='ih*(1+{ZOOM_MAX}*min(t/{d:.3f}\\,1))':eval=frame,"
+        f"crop={WIDTH}:{HEIGHT}:(in_w-{WIDTH})/2:(in_h-{HEIGHT})/2"
     )
 
 
@@ -166,7 +181,7 @@ def plan_scene_schedule(
             durations[i] = max(durations[i], RHYTHM_TAIL_DURATION)
 
         # Son sahneyi tam ses süresine oturt: video ne uzun ne kısa kalsın
-        # (fazlalık `-shortest` ile kesilip boşa render ediliyordu).
+        # Trim last scene so covered timeline ≈ audio (avoid overshoot encode).
         overshoot = _covered_duration(durations, xfade_duration) - audio_duration
         if overshoot > 0:
             durations[-1] = max(MIN_SCENE_DURATION, durations[-1] - overshoot)
@@ -275,6 +290,11 @@ def render_video(
     apply_zoompan: bool = True,
     max_scenes: int | None = None,
     stats_out: dict | None = None,
+    *,
+    duck_bgm: bool = False,
+    duck_threshold: float = 0.02,
+    duck_ratio: float = 6.0,
+    loudnorm: bool = False,
 ) -> str:
     if not clip_paths:
         raise ValueError("render_video needs at least one clip")
@@ -312,8 +332,8 @@ def render_video(
         )
 
     # Her input için normalize + sabit süre (trim) filtresi.
-    # ÖNEMLİ: Gerçek hareketli videolarda zoompan ASLA uygulanmaz, çünkü ffmpeg
-    # zoompan filtresi videonun ilk karesini dondurup slayt gösterisi yapar.
+    # STILLS → zoompan Ken Burns. LIVE stock video → scale/crop Ken Burns
+    # (zoompan freezes frame 0 — never apply it to motion clips).
     normalize = _normalize_filter()
     zoompan = _zoompan_filter(clip_duration=clip_duration)
     inputs: list[str] = []
@@ -321,24 +341,27 @@ def render_video(
     labels: list[str] = []
     for i, (clip, seek) in enumerate(sources):
         is_image = Path(clip).suffix.lower() in IMAGE_SUFFIXES
-        # Klibin farklı bir anından başla (tekrar kullanımda bile yeni kare).
-        if seek > 0 and not is_image:
-            inputs += ["-ss", f"{seek:.2f}", "-i", clip]
+        scene_duration = durations[i]
+        # Loop short demux inputs so scene trim can always fill scene_duration.
+        # (Director still→mp4 clips are often ~2.2s while scenes stretch to ~6s;
+        #  tpad+xfade was dropping padded frames — stream_loop matches split_screen.)
+        if is_image:
+            inputs += ["-loop", "1", "-i", clip]
+        elif seek > 0:
+            inputs += ["-stream_loop", "-1", "-ss", f"{seek:.2f}", "-i", clip]
         else:
-            inputs += ["-i", clip]
+            inputs += ["-stream_loop", "-1", "-i", clip]
 
         label = f"[v{i}]"
-        scene_duration = durations[i]
-        # tpad: kısa/seek edilmiş kaynakta bile trim'in dolmasını garanti eder.
-        tail = (
-            f"trim=duration={scene_duration},setpts=PTS-STARTPTS,"
-            f"tpad=stop_mode=clone:stop_duration={scene_duration},"
-            f"trim=duration={scene_duration},setpts=PTS-STARTPTS,fps={FPS}"
-        )
-        if is_image or apply_zoompan:
+        # Endless/looped input + hard trim to scene length (no tpad dependency).
+        tail = f"trim=duration={scene_duration},setpts=PTS-STARTPTS,fps={FPS}"
+        if is_image:
             chain = f"[{i}:v]{normalize},{zoompan},{tail}"
+        elif apply_zoompan:
+            live_kb = _live_kenburns_filter(scene_duration)
+            chain = f"[{i}:v]{normalize},{live_kb},{tail}"
         else:
-            # Gerçek 60fps/30fps akıcı hareketli video: Tam hareket korunur!
+            # Native motion preserved (no Ken Burns).
             chain = f"[{i}:v]{normalize},{tail}"
         if cinematic_grade:
             # Sahne başına farklı doku: aynı grain/vinyet tekrarı kırılır.
@@ -361,36 +384,104 @@ def render_video(
     video_input_count = len(sources)
     inputs += ["-i", audio_path]
 
-    audio_layers = [f"[{video_input_count}:a]volume=1.0[aspeech]"]
-    mix_sources = ["[aspeech]"]
-
+    has_sfx = bool(sfx_path and Path(sfx_path).is_file())
+    has_bgm = bool(bgm_path and Path(bgm_path).is_file())
     next_audio_idx = video_input_count + 1
+    sfx_idx = None
+    bgm_idx = None
 
-    if sfx_path and Path(sfx_path).is_file():
+    if has_sfx:
         inputs += ["-i", sfx_path]
-        audio_layers.append(f"[{next_audio_idx}:a]volume=0.35[asfx]")
-        mix_sources.append("[asfx]")
+        sfx_idx = next_audio_idx
         next_audio_idx += 1
-
-    if bgm_path and Path(bgm_path).is_file():
+    if has_bgm:
         inputs += ["-i", bgm_path]
-        audio_layers.append(
-            f"[{next_audio_idx}:a]volume={bgm_volume},aloop=loop=-1:size=2e+09[abgm]"
-        )
-        mix_sources.append("[abgm]")
+        bgm_idx = next_audio_idx
         next_audio_idx += 1
 
-    if len(mix_sources) > 1:
-        mix_str = "".join(mix_sources)
+    speech_in = f"[{video_input_count}:a]"
+    audio_layers: list[str] = []
+    if duck_bgm and has_bgm:
+        # VO-priority ducking: sidechaincompress so BGM dips under narration.
+        # Speech split → dry voice + sidechain key. Soft ratio avoids pumping.
+        thr = max(0.008, min(0.08, float(duck_threshold)))
+        ratio = max(2.0, min(12.0, float(duck_ratio)))
         audio_layers.append(
-            f"{mix_str}amix=inputs={len(mix_sources)}:duration=first:dropout_transition=2[afinal]"
+            f"{speech_in}asplit=2[speechdry][speechsc]"
         )
+        audio_layers.append(
+            f"[{bgm_idx}:a]volume={bgm_volume},aloop=loop=-1:size=2e+09[bgmraw]"
+        )
+        audio_layers.append(
+            f"[bgmraw][speechsc]sidechaincompress="
+            f"threshold={thr}:ratio={ratio}:attack=40:release=280:"
+            f"makeup=1:knee=2.5[bgmduck]"
+        )
+        mix_parts = ["[speechdry]", "[bgmduck]"]
+        if has_sfx:
+            audio_layers.append(f"[{sfx_idx}:a]volume=0.28[asfx]")
+            mix_parts.append("[asfx]")
+        mix_str = "".join(mix_parts)
+        n = len(mix_parts)
+        audio_layers.append(
+            f"{mix_str}amix=inputs={n}:duration=first:dropout_transition=2:normalize=0[amixed]"
+        )
+        if loudnorm:
+            audio_layers.append(
+                "[amixed]loudnorm=I=-14:TP=-1.5:LRA=11:print_format=summary[afinal]"
+            )
+        else:
+            audio_layers[-1] = audio_layers[-1].replace("[amixed]", "[afinal]")
         filter_parts.extend(audio_layers)
         audio_map = ["-map", "[afinal]"]
+    elif has_sfx or has_bgm:
+        audio_layers.append(f"{speech_in}volume=1.0[aspeech]")
+        mix_sources = ["[aspeech]"]
+        if has_sfx:
+            audio_layers.append(f"[{sfx_idx}:a]volume=0.35[asfx]")
+            mix_sources.append("[asfx]")
+        if has_bgm:
+            audio_layers.append(
+                f"[{bgm_idx}:a]volume={bgm_volume},aloop=loop=-1:size=2e+09[abgm]"
+            )
+            mix_sources.append("[abgm]")
+        mix_str = "".join(mix_sources)
+        audio_layers.append(
+            f"{mix_str}amix=inputs={len(mix_sources)}:duration=first:dropout_transition=2[amixed]"
+        )
+        if loudnorm:
+            audio_layers.append(
+                "[amixed]loudnorm=I=-14:TP=-1.5:LRA=11:print_format=summary[afinal]"
+            )
+            filter_parts.extend(audio_layers)
+            audio_map = ["-map", "[afinal]"]
+        else:
+            audio_layers[-1] = audio_layers[-1].replace("[amixed]", "[afinal]")
+            filter_parts.extend(audio_layers)
+            audio_map = ["-map", "[afinal]"]
     else:
         audio_map = ["-map", f"{video_input_count}:a:0"]
 
+    if stats_out is not None:
+        stats_out["duck_bgm"] = bool(duck_bgm and has_bgm)
+        stats_out["bgm_volume"] = float(bgm_volume) if has_bgm else 0.0
+        stats_out["loudnorm"] = bool(loudnorm)
+
     filter_complex = ";".join(filter_parts)
+
+    # Planned visual timeline after xfade overlaps (driven by audio schedule).
+    timeline_duration = _covered_duration(durations, xfade_duration)
+    # IMPORTANT: do NOT use `-shortest`.
+    # FFmpeg `-shortest` finishes when the shortest *input demux* stream ends.
+    # Director still→motion clips are typically SCENE_CLIP_DURATION (~2.2s) files;
+    # even with filtergraph trim/pad, `-shortest` aborts at the first short clip
+    # and truncates narration to ~2.2s.
+    # Inputs are `-stream_loop`-ed (or `-loop` for stills) and output is capped
+    # with `-t` on the intended timeline (same idea as split_screen `-t audio_dur`).
+    output_duration = max(float(timeline_duration), float(audio_duration))
+    if stats_out is not None:
+        stats_out["timeline_duration"] = round(timeline_duration, 3)
+        stats_out["output_duration"] = round(output_duration, 3)
 
     cmd = [
         "ffmpeg", "-y",
@@ -401,7 +492,7 @@ def render_video(
         "-c:a", "aac", "-b:a", "128k",
         "-pix_fmt", "yuv420p",
         "-r", str(FPS),
-        "-shortest",
+        "-t", f"{output_duration:.3f}",
         output_path,
     ]
 

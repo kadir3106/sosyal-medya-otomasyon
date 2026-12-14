@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Command Center · video-worker</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2309090b'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%2334d399'/%3E%3C/svg%3E">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>
+tailwind.config = {
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+      },
+    },
+  },
+};
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
+<script src="https://unpkg.com/lucide@0.462.0/dist/umd/lucide.min.js"></script>
+
+<style type="text/tailwindcss">
+@layer components {
+  .card        { @apply rounded-xl border border-white/[0.07] bg-[#0b0b0e]; }
+  .btn         { @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/20 disabled:pointer-events-none disabled:opacity-50 active:scale-[0.98]; }
+  .btn-primary { @apply btn h-9 px-4 bg-white text-zinc-950 shadow-sm hover:bg-zinc-200; }
+  .btn-lg      { @apply h-10 px-5 text-sm; }
+  .btn-secondary { @apply btn h-9 px-4 border border-white/[0.08] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08] hover:text-white; }
+  .btn-ghost   { @apply btn h-8 w-8 p-0 text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-200; }
+  .btn-destructive-outline { @apply btn h-9 px-4 border border-red-400/20 bg-transparent text-red-400 hover:bg-red-400/10 hover:text-red-300; }
+  .input       { @apply flex h-9 w-full rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors focus:border-white/25 focus:outline-none; }
+  .badge       { @apply inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium; }
+  .badge-ok    { @apply badge border-emerald-400/20 bg-emerald-400/10 text-emerald-300; }
+  .badge-warn  { @apply badge border-amber-400/20 bg-amber-400/10 text-amber-300; }
+  .badge-off   { @apply badge border-white/[0.08] bg-white/[0.04] text-zinc-500; }
+  .skeleton    { @apply animate-pulse rounded-md bg-white/[0.06]; }
+  .label       { @apply text-xs font-medium text-zinc-500; }
+  .nav-item    { @apply flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-zinc-500 transition-colors hover:bg-white/[0.04] hover:text-zinc-200; }
+  .nav-item-active { @apply bg-white/[0.07] text-white; }
+  .meta-row    { @apply flex items-start justify-between gap-3 border-b border-white/[0.05] py-3 last:border-0; }
+}
+</style>
+
+<style>
+  html { color-scheme: dark; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.18); }
+
+  @keyframes shimmer { 0% { transform: translateX(-120%); } 100% { transform: translateX(420%); } }
+  .animate-shimmer { animation: shimmer 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+  @keyframes toast-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: translateX(0); } }
+  .toast-in { animation: toast-in 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
+
+  @keyframes fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  .fade-up { animation: fade-up 0.3s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+  @keyframes dialog-in { from { opacity: 0; transform: scale(0.97) translateY(6px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  .dialog-in { animation: dialog-in 0.18s cubic-bezier(0.16, 1, 0.3, 1); }
+
+  @keyframes pulse-ring { 0% { box-shadow: 0 0 0 0 rgba(52,211,153,0.45); } 70% { box-shadow: 0 0 0 5px rgba(52,211,153,0); } 100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); } }
+  .dot-live { animation: pulse-ring 2.2s infinite; }
+
+  video { background: #000; }
+  [x-cloak] { display: none !important; }
+</style>
+</head>
+
+<body x-data="studio" class="h-screen overflow-hidden bg-[#09090b] font-sans text-zinc-100 antialiased selection:bg-emerald-400/20">
+
+<!-- Ambiyans: nokta ızgarası + derinlik ışıması -->
+<div class="pointer-events-none fixed inset-0 -z-10" style="background-image: radial-gradient(rgba(255,255,255,0.035) 1px, transparent 1px); background-size: 24px 24px;"></div>
+<div class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
+  <div class="absolute -top-40 left-1/3 h-[420px] w-[640px] rounded-full bg-emerald-500/[0.05] blur-[130px]"></div>
+  <div class="absolute -bottom-40 right-0 h-[360px] w-[480px] rounded-full bg-indigo-500/[0.04] blur-[120px]"></div>
+</div>
+
+<div class="flex h-full">
+
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="hidden w-60 shrink-0 flex-col border-r border-white/[0.06] bg-black/20 backdrop-blur md:flex">
+    <div class="flex h-14 shrink-0 items-center gap-2.5 border-b border-white/[0.06] px-5">
+      <div class="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-b from-emerald-400 to-emerald-600 shadow-lg shadow-emerald-500/20">
+        <i data-lucide="clapperboard" class="h-3.5 w-3.5 text-emerald-950"></i>
+      </div>
+      <div class="min-w-0">
+        <div class="truncate text-[13px] font-semibold leading-none tracking-tight">Director's Command Center</div>
+        <div class="mt-1 text-[10px] leading-none text-zinc-600">video-worker · yerel konsol</div>
+      </div>
+    </div>
+
+    <nav class="flex-1 space-y-1 overflow-y-auto p-3">
+      <div class="label px-3 pb-1.5 pt-3">Konsol</div>
+      <template x-for="item in navItems" :key="item.id">
+        <button @click="view = item.id" class="nav-item" :class="view === item.id && 'nav-item-active'">
+          <i :data-lucide="item.icon" class="h-4 w-4 shrink-0"></i>
+          <span class="flex-1 text-left" x-text="item.label"></span>
+          <span x-show="item.id === 'screening' && pending" x-cloak
+                class="rounded-md bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">1</span>
+          <span x-show="item.id === 'production' && generating" x-cloak
+                class="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400"></span>
+        </button>
+      </template>
+
+      <div class="label px-3 pb-1.5 pt-5">Durum</div>
+      <div class="space-y-2.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-3">
+        <div class="flex items-center gap-2 text-xs">
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="radar.apiUp ? 'bg-emerald-400 dot-live' : 'bg-red-400'"></span>
+          <span class="text-zinc-400" x-text="radar.apiUp ? 'API çevrimiçi' : 'API erişilemiyor'"></span>
+        </div>
+        <div class="flex flex-wrap gap-1" x-show="health?.pipeline" x-cloak>
+          <span class="rounded border border-white/[0.06] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500" x-text="health?.pipeline?.pipeline_mode"></span>
+          <span class="rounded border border-white/[0.06] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500" x-text="health?.pipeline?.visual_engine"></span>
+        </div>
+        <div class="flex flex-wrap gap-1" x-show="tokens" x-cloak>
+          <template x-for="(ok, name) in (tokens?.platforms || {})" :key="name">
+            <span class="h-1.5 w-1.5 rounded-full" :class="ok ? 'bg-emerald-400/70' : 'bg-zinc-700'" :title="name + (ok ? ' · hazır' : ' · kimlik yok')"></span>
+          </template>
+        </div>
+      </div>
+    </nav>
+  </aside>
+
+  <!-- Mobil sidebar -->
+  <div x-show="mobileNav" x-transition.opacity class="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm md:hidden" x-cloak @click.self="mobileNav = false">
+    <aside class="toast-in flex h-full w-64 flex-col border-r border-white/[0.08] bg-[#0b0b0e]">
+      <div class="flex h-14 items-center justify-between border-b border-white/[0.06] px-5">
+        <span class="text-sm font-semibold">Command Center</span>
+        <button @click="mobileNav = false" class="btn-ghost"><i data-lucide="x" class="h-4 w-4"></i></button>
+      </div>
+      <nav class="flex-1 space-y-1 p-3">
+        <template x-for="item in navItems" :key="item.id">
+          <button @click="view = item.id; mobileNav = false" class="nav-item" :class="view === item.id && 'nav-item-active'">
+            <i :data-lucide="item.icon" class="h-4 w-4 shrink-0"></i>
+            <span class="flex-1 text-left" x-text="item.label"></span>
+          </button>
+        </template>
+      </nav>
+    </aside>
+  </div>
+
+  <!-- ============ ANA BÖLGE ============ -->
+  <div class="flex min-w-0 flex-1 flex-col">
+
+    <!-- Üst bar -->
+    <header class="flex h-14 shrink-0 items-center gap-3 border-b border-white/[0.06] bg-[#09090b]/70 px-4 backdrop-blur md:px-6">
+      <button @click="mobileNav = true" class="btn-ghost md:hidden" aria-label="Menüyü aç">
+        <i data-lucide="menu" class="h-4 w-4" aria-hidden="true"></i>
+      </button>
+
+      <nav class="flex min-w-0 items-center gap-1.5 text-sm">
+        <i data-lucide="square-terminal" class="h-3.5 w-3.5 shrink-0 text-zinc-600"></i>
+        <span class="hidden text-zinc-600 sm:block">studio</span>
+        <span class="hidden text-zinc-700 sm:block">/</span>
+        <span class="truncate font-medium text-zinc-200" x-text="currentView.label"></span>
+      </nav>
+
+      <div class="ml-auto flex items-center gap-2.5">
+        <span x-show="pending" x-cloak class="badge-ok hidden sm:inline-flex">
+          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+          Onay bekliyor
+        </span>
+        <button @click="refreshRadar(); refreshPending()" class="btn-ghost" title="Yenile" aria-label="Durumu yenile">
+          <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
+        </button>
+        <span class="font-mono text-xs tabular-nums text-zinc-600" x-text="clock"></span>
+      </div>
+    </header>
+
+    <!-- İçerik -->
+    <main class="flex-1 overflow-y-auto">
+      <div class="mx-auto max-w-6xl space-y-6 p-4 pb-16 md:p-8">
+
+        <!-- ================= SCREENING ROOM ================= -->
+        <section x-show="view === 'screening'" class="space-y-6">
+          <div class="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">Screening Room</h1>
+              <p class="mt-0.5 text-sm text-zinc-500">Onay bekleyen işi izle, doğrula ve yayınla — Telegram onay akışının aynısı.</p>
+            </div>
+            <span class="label font-mono" x-show="pending" x-text="'job · ' + (pending?.job_id || '')" x-cloak></span>
+          </div>
+
+          <!-- Boş durum -->
+          <div x-show="pendingEmpty" class="card fade-up flex flex-col items-center justify-center border-dashed px-6 py-20 text-center">
+            <div class="mb-5 flex h-12 w-12 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03]">
+              <i data-lucide="popcorn" class="h-5 w-5 text-zinc-600"></i>
+            </div>
+            <h3 class="text-sm font-semibold text-zinc-300">Üretim bekleniyor</h3>
+            <p class="mt-1 max-w-sm text-sm leading-relaxed text-zinc-600">Onay bekleyen bir iş yok. Yeni bir üretim tetiklendiğinde film masası burada canlanır.</p>
+            <button @click="generate(null)" class="btn-primary btn-lg mt-6">
+              <i data-lucide="sparkles" class="h-4 w-4"></i>
+              Havuzdan üret
+            </button>
+          </div>
+
+          <!-- Aktif iş -->
+          <div x-show="pending" class="fade-up space-y-6" x-cloak>
+            <div class="grid gap-6 lg:grid-cols-5">
+
+              <!-- Oynatıcı -->
+              <div class="card overflow-hidden lg:col-span-3">
+                <div class="flex items-center gap-1 border-b border-white/[0.06] px-4 py-2.5" x-show="hasSplit">
+                  <div class="flex items-center gap-0.5 rounded-lg bg-white/[0.04] p-0.5">
+                    <template x-for="tab in playerTabs" :key="tab.id">
+                      <button @click="activeTab = tab.id"
+                              class="rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+                              :class="activeTab === tab.id ? 'bg-white/[0.09] text-white shadow-sm' : 'text-zinc-500 hover:text-zinc-300'">
+                        <span x-text="tab.label"></span>
+                      </button>
+                    </template>
+                  </div>
+                  <span class="badge-ok ml-auto"><i data-lucide="badge-check" class="h-3 w-3"></i>onay kuyruğunda</span>
+                </div>
+
+                <div class="p-4">
+                  <template x-if="!isImage">
+                    <div class="relative">
+                      <video class="max-h-[540px] w-full rounded-lg border border-white/[0.06]"
+                             :src="mediaUrl(activeSrc)" controls preload="metadata" playsinline
+                             @error="mediaError = true" @loadeddata="mediaError = false"></video>
+                      <div x-show="mediaError" x-cloak
+                           class="absolute inset-0 flex flex-col items-center justify-center gap-2.5 rounded-lg border border-amber-400/20 bg-black/85 text-center">
+                        <i data-lucide="alert-triangle" class="h-6 w-6 text-amber-400" aria-hidden="true"></i>
+                        <p class="text-sm font-medium text-zinc-200">Video yüklenemedi</p>
+                        <p class="max-w-xs text-xs text-zinc-500">Dosya taşınmış veya silinmiş olabilir.</p>
+                        <button @click="refreshPending()" class="btn-secondary h-8 px-3 text-xs">Yenile</button>
+                      </div>
+                    </div>
+                  </template>
+                  <template x-if="isImage">
+                    <div class="relative">
+                      <img class="max-h-[540px] w-full rounded-lg border border-white/[0.06] object-contain"
+                           :src="mediaUrl(pending?.image_filename)" :alt="pending?.title || 'Görsel kart'"
+                           @error="mediaError = true" @load="mediaError = false">
+                      <div x-show="mediaError" x-cloak
+                           class="absolute inset-0 flex flex-col items-center justify-center gap-2.5 rounded-lg border border-amber-400/20 bg-black/85 text-center">
+                        <i data-lucide="alert-triangle" class="h-6 w-6 text-amber-400" aria-hidden="true"></i>
+                        <p class="text-sm font-medium text-zinc-200">Görsel yüklenemedi</p>
+                        <button @click="refreshPending()" class="btn-secondary h-8 px-3 text-xs">Yenile</button>
+                      </div>
+                    </div>
+                  </template>
+                </div>
+              </div>
+
+              <!-- Meta veri -->
+              <div class="card p-5 lg:col-span-2">
+                <div class="meta-row" x-show="pending?.title">
+                  <span class="label pt-0.5">Başlık</span>
+                  <div class="flex min-w-0 items-start gap-1.5">
+                    <p class="text-right text-sm font-medium leading-snug text-zinc-100" x-text="pending?.title"></p>
+                    <button @click="copy(pending?.title, 'Başlık')" class="btn-ghost -mt-1 h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.topic">
+                  <span class="label pt-0.5">Konu</span>
+                  <div class="flex min-w-0 items-start gap-1.5">
+                    <p class="text-right text-sm leading-snug text-zinc-300" x-text="pending?.topic"></p>
+                    <button @click="copy(pending?.topic, 'Konu')" class="btn-ghost -mt-1 h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.quality?.hook || pending?.hook">
+                  <span class="label pt-0.5">Hook</span>
+                  <div class="flex min-w-0 items-start gap-1.5">
+                    <p class="text-right text-sm italic leading-snug text-zinc-400" x-text="pending?.quality?.hook || pending?.hook"></p>
+                    <button @click="copy(pending?.quality?.hook || pending?.hook, 'Hook')" class="btn-ghost -mt-1 h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.description">
+                  <span class="label pt-0.5">Açıklama</span>
+                  <div class="flex min-w-0 items-start gap-1.5">
+                    <p class="max-h-24 overflow-y-auto text-right text-sm leading-snug text-zinc-400" x-text="pending?.description"></p>
+                    <button @click="copy(pending?.description, 'Açıklama')" class="btn-ghost -mt-1 h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.text">
+                  <span class="label pt-0.5">Kart Metni</span>
+                  <div class="flex min-w-0 items-start gap-1.5">
+                    <p class="text-right text-sm leading-snug text-zinc-300" x-text="pending?.text"></p>
+                    <button @click="copy(pending?.text, 'Kart metni')" class="btn-ghost -mt-1 h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.tags?.length">
+                  <span class="label pt-0.5">Etiketler</span>
+                  <div class="flex flex-wrap justify-end gap-1">
+                    <template x-for="tag in (pending?.tags || []).slice(0, 10)" :key="tag">
+                      <span class="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400" x-text="'#' + tag"></span>
+                    </template>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.hashtags?.length">
+                  <span class="label pt-0.5">Hashtag</span>
+                  <div class="flex flex-wrap justify-end gap-1">
+                    <template x-for="h in (pending?.hashtags || [])" :key="h">
+                      <span class="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400" x-text="h"></span>
+                    </template>
+                  </div>
+                </div>
+                <div class="meta-row">
+                  <span class="label pt-0.5">Kalite</span>
+                  <div class="flex flex-wrap justify-end gap-1">
+                    <template x-for="b in qualityBadges" :key="b.label">
+                      <span class="badge" :class="b.tone === 'ok' ? 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300' : 'border-amber-400/20 bg-amber-400/10 text-amber-300'" x-text="b.label"></span>
+                    </template>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.job_id">
+                  <span class="label pt-0.5">İş</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-mono text-xs text-zinc-400" x-text="pending?.job_id"></span>
+                    <button @click="copy(pending?.job_id, 'İş kimliği')" class="btn-ghost h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+                <div class="meta-row" x-show="pending?.video_sha256">
+                  <span class="label pt-0.5">sha256</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-mono text-xs text-zinc-500" x-text="shaShort"></span>
+                    <button @click="copy(pending?.video_sha256, 'sha256')" class="btn-ghost h-6 w-6 shrink-0"><i data-lucide="copy" class="h-3 w-3"></i></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Aksiyon çubuğu -->
+            <div class="card p-5">
+              <div x-show="publishing" class="space-y-3" x-cloak>
+                <div class="flex items-center justify-between">
+                  <div class="flex items-center gap-2.5">
+                    <i data-lucide="loader-circle" class="h-4 w-4 animate-spin text-emerald-400"></i>
+                    <span class="text-sm font-medium text-zinc-200">Platformlara yayınlanıyor…</span>
+                  </div>
+                  <span class="font-mono text-xs tabular-nums text-emerald-400" x-text="fmtElapsed(publishStart)"></span>
+                </div>
+                <div class="h-1 overflow-hidden rounded-full bg-white/[0.06]">
+                  <div class="animate-shimmer h-full w-1/4 rounded-full bg-gradient-to-r from-emerald-400 via-teal-300 to-emerald-400"></div>
+                </div>
+                <p class="text-xs text-zinc-600">Bu işlem platforma göre 11 dakikaya kadar sürebilir — sekmeyi kapatmayın.</p>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-3" x-show="!publishing">
+                <button @click="publish()" class="btn-primary btn-lg">
+                  <i data-lucide="rocket" class="h-4 w-4"></i>
+                  Yayına Al
+                </button>
+                <button @click="cleanupOpen = true" class="btn-destructive-outline btn-lg">
+                  <i data-lucide="trash-2" class="h-4 w-4"></i>
+                  Sil
+                </button>
+                <span class="ml-auto text-xs text-zinc-600" x-show="pending?.pinned_comment">Sabitlenmiş yorum hazır</span>
+              </div>
+
+              <div x-show="publishResult" class="mt-5 space-y-1 border-t border-white/[0.06] pt-4" x-cloak>
+                <template x-for="r in (publishResult?.results || [])" :key="r.platform">
+                  <div class="flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs hover:bg-white/[0.03]">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="r.status === 'success' ? 'bg-emerald-400' : r.status === 'unknown' ? 'bg-amber-400' : 'bg-red-400'"></span>
+                    <span class="w-20 shrink-0 font-medium text-zinc-300" x-text="r.platform"></span>
+                    <span class="w-16 shrink-0 text-zinc-500" x-text="r.status"></span>
+                    <span class="min-w-0 truncate text-zinc-600" x-text="r.error || ''"></span>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= PRODUCTION DECK ================= -->
+        <section x-show="view === 'production'" class="space-y-6" x-cloak>
+          <div>
+            <h1 class="text-lg font-semibold tracking-tight">Production Deck</h1>
+            <p class="mt-0.5 text-sm text-zinc-500">Konu belirle veya trendlerden fikir çek — üretim tek tıkla başlar.</p>
+          </div>
+
+          <div x-show="generating" class="card fade-up border-emerald-400/15 p-5" x-cloak>
+            <div class="mb-3 flex items-center justify-between">
+              <div class="flex items-center gap-2.5">
+                <i data-lucide="loader-circle" class="h-4 w-4 animate-spin text-emerald-400"></i>
+                <span class="text-sm font-medium text-emerald-200">Üretim sürüyor<span x-show="generateTopic" x-text="' · ' + generateTopic"></span></span>
+              </div>
+              <span class="font-mono text-xs tabular-nums text-emerald-400" x-text="fmtElapsed(generateStart)"></span>
+            </div>
+            <div class="h-1 overflow-hidden rounded-full bg-white/[0.06]">
+              <div class="animate-shimmer h-full w-1/4 rounded-full bg-gradient-to-r from-emerald-400 via-teal-300 to-emerald-400"></div>
+            </div>
+            <p class="mt-2.5 text-xs text-zinc-600">Senaryo, görsel, ses ve render — birkaç dakika sürebilir. İş bitince Screening Room'a düşer.</p>
+          </div>
+
+          <div class="grid gap-6 lg:grid-cols-2">
+            <!-- Manuel üretim -->
+            <div class="card p-5">
+              <div class="flex items-center gap-2">
+                <i data-lucide="pen-line" class="h-4 w-4 text-zinc-500"></i>
+                <h3 class="text-sm font-semibold">Manuel Üretim</h3>
+              </div>
+              <p class="mt-1 text-xs leading-relaxed text-zinc-600">Konu başlığını yaz; havuz seçimini atlayıp doğrudan bu konuyu üretir.</p>
+              <div class="mt-4 flex gap-2">
+                <input x-model="topicInput" @keydown.enter="generate(topicInput)" type="text" placeholder="Konu başlığı…" class="input">
+                <button @click="generate(topicInput)" :disabled="generating" class="btn-primary shrink-0">
+                  <i data-lucide="send" class="h-3.5 w-3.5"></i>
+                  Üret
+                </button>
+              </div>
+            </div>
+
+            <!-- Fikir keşfi -->
+            <div class="card p-5">
+              <div class="flex items-center gap-2">
+                <i data-lucide="compass" class="h-4 w-4 text-zinc-500"></i>
+                <h3 class="text-sm font-semibold">Fikir Keşfi</h3>
+              </div>
+              <p class="mt-1 text-xs leading-relaxed text-zinc-600">Trendleri tarar, 3 viral kurgu önerir (Telegram'a da gönderir).</p>
+              <button @click="discover()" :disabled="pitchesLoading" class="btn-secondary mt-4 w-full">
+                <i data-lucide="loader-circle" class="h-4 w-4 animate-spin" x-show="pitchesLoading" x-cloak></i>
+                <i data-lucide="compass" class="h-4 w-4" x-show="!pitchesLoading"></i>
+                <span x-text="pitchesLoading ? 'Trendler taranıyor…' : 'Fikirleri çek'"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Pitch kartları -->
+          <div class="space-y-3" x-show="pitches.length" x-cloak>
+            <div class="label">Öneriler</div>
+            <div class="grid gap-3 md:grid-cols-3">
+              <template x-for="p in pitches" :key="p.id">
+                <div class="card fade-up group p-4 transition-colors hover:border-emerald-400/20">
+                  <span class="badge-off" x-text="p.category_label || p.category"></span>
+                  <p class="mt-2.5 text-sm font-semibold leading-snug text-zinc-100" x-text="p.title"></p>
+                  <p class="mt-1.5 text-xs italic leading-relaxed text-zinc-500" x-text="p.hook"></p>
+                  <p class="mt-2 line-clamp-2 text-[11px] leading-relaxed text-zinc-600" x-text="p.topic"></p>
+                  <button @click="generate(p.topic)" :disabled="generating"
+                          class="btn-secondary mt-3.5 h-8 w-full px-3 text-xs group-hover:border-emerald-400/25 group-hover:text-emerald-300">
+                    <i data-lucide="wand-2" class="h-3.5 w-3.5"></i>
+                    Bu konuyu üret
+                  </button>
+                </div>
+              </template>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= ANALYTICS ================= -->
+        <section x-show="view === 'analytics'" class="space-y-6" x-cloak>
+          <div class="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 class="text-lg font-semibold tracking-tight">Haftalık Analiz</h1>
+              <p class="mt-0.5 text-sm text-zinc-500">Son 7 günün yayın kaydı ve platform metrikleri — isteğe bağlı çekilir.</p>
+            </div>
+            <button @click="fetchAnalytics()" :disabled="analyticsLoading" class="btn-secondary">
+              <i data-lucide="loader-circle" class="h-4 w-4 animate-spin" x-show="analyticsLoading" x-cloak></i>
+              <i data-lucide="refresh-cw" class="h-4 w-4" x-show="!analyticsLoading"></i>
+              <span x-text="analytics === null ? 'Raporu getir' : 'Yenile'"></span>
+            </button>
+          </div>
+
+          <div class="card p-5" x-show="analyticsLoading">
+            <div class="space-y-3">
+              <div class="skeleton h-4 w-1/3"></div>
+              <div class="skeleton h-3 w-full"></div>
+              <div class="skeleton h-3 w-5/6"></div>
+              <div class="skeleton h-3 w-4/6"></div>
+            </div>
+          </div>
+
+          <div class="card p-5" x-show="analytics !== null && !analyticsLoading" x-cloak>
+            <pre class="max-h-[600px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-white/[0.06] bg-black/40 p-4 font-sans text-[13px] leading-relaxed text-zinc-300" x-text="analytics"></pre>
+          </div>
+        </section>
+
+        <!-- ================= SYSTEM ================= -->
+        <section x-show="view === 'system'" class="space-y-6" x-cloak>
+          <div>
+            <h1 class="text-lg font-semibold tracking-tight">Sistem</h1>
+            <p class="mt-0.5 text-sm text-zinc-500">API sağlığı ve platform kimlik durumu — network çağrısı yapılmaz.</p>
+          </div>
+
+          <div class="grid gap-6 md:grid-cols-2">
+            <div class="card p-5">
+              <div class="flex items-center gap-2">
+                <i data-lucide="activity" class="h-4 w-4 text-zinc-500"></i>
+                <h3 class="text-sm font-semibold">API Sağlığı</h3>
+                <span class="badge-ok ml-auto" x-show="radar.apiUp"><span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>çevrimiçi</span>
+                <span class="badge-warn ml-auto" x-show="!radar.apiUp" x-cloak><span class="h-1.5 w-1.5 rounded-full bg-amber-400"></span>erişilemiyor</span>
+              </div>
+              <div class="mt-4 space-y-0">
+                <div class="meta-row" x-show="health?.pipeline?.pipeline_mode">
+                  <span class="label pt-0.5">pipeline_mode</span>
+                  <span class="font-mono text-xs text-zinc-300" x-text="health?.pipeline?.pipeline_mode"></span>
+                </div>
+                <div class="meta-row" x-show="health?.pipeline?.visual_engine">
+                  <span class="label pt-0.5">visual_engine</span>
+                  <span class="font-mono text-xs text-zinc-300" x-text="health?.pipeline?.visual_engine"></span>
+                </div>
+                <div class="meta-row" x-show="health?.pipeline?.documentary_engine_v2 !== undefined">
+                  <span class="label pt-0.5">documentary_v2</span>
+                  <span class="font-mono text-xs" :class="health?.pipeline?.documentary_engine_v2 ? 'text-emerald-300' : 'text-zinc-500'" x-text="health?.pipeline?.documentary_engine_v2"></span>
+                </div>
+                <div class="meta-row" x-show="health?.pipeline?.director_enabled !== undefined">
+                  <span class="label pt-0.5">director</span>
+                  <span class="font-mono text-xs" :class="health?.pipeline?.director_enabled ? 'text-emerald-300' : 'text-zinc-500'" x-text="health?.pipeline?.director_enabled"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card p-5">
+              <div class="flex items-center gap-2">
+                <i data-lucide="sliders-horizontal" class="h-4 w-4 text-zinc-500"></i>
+                <h3 class="text-sm font-semibold">Üretim Ayarları</h3>
+              </div>
+              <div class="mt-4 space-y-0">
+                <div class="meta-row">
+                  <span class="label pt-0.5">görsel motoru</span>
+                  <span class="font-mono text-xs text-zinc-300" x-text="health?.runtime?.visual_engine || '—'"></span>
+                </div>
+                <div class="meta-row">
+                  <span class="label pt-0.5">seslendirme</span>
+                  <span class="font-mono text-xs text-zinc-300" x-text="health?.runtime?.tts_provider || '—'"></span>
+                </div>
+                <div class="meta-row">
+                  <span class="label pt-0.5">altyazı zamanlaması</span>
+                  <span class="font-mono text-xs text-zinc-300" x-text="health?.runtime?.subtitle_provider || '—'"></span>
+                </div>
+                <div class="meta-row">
+                  <span class="label pt-0.5">konuşma hızı</span>
+                  <span class="font-mono text-xs text-zinc-300" x-text="health?.runtime?.voice_rate || '—'"></span>
+                </div>
+                <div class="meta-row">
+                  <span class="label pt-0.5">görsel kapı</span>
+                  <span class="badge" :class="health?.visual_gate?.enabled ? (health?.visual_gate?.vlm_available ? 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300' : 'border-amber-400/20 bg-amber-400/10 text-amber-300') : 'border-white/[0.08] bg-white/[0.04] text-zinc-500'"
+                        x-text="health?.visual_gate?.enabled ? (health?.visual_gate?.vlm_available ? 'açık · VLM hazır' : 'açık · VLM anahtarı yok (fail-open)') : 'kapalı'"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card p-5">
+              <div class="flex items-center gap-2">
+                <i data-lucide="key-round" class="h-4 w-4 text-zinc-500"></i>
+                <h3 class="text-sm font-semibold">Platform Kimlikleri</h3>
+              </div>
+              <div class="mt-4 grid grid-cols-2 gap-2" x-show="tokens">
+                <template x-for="(ok, name) in (tokens?.platforms || {})" :key="name">
+                  <div class="flex items-center gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+                    <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="ok ? 'bg-emerald-400' : 'bg-zinc-700'"></span>
+                    <span class="truncate text-xs font-medium text-zinc-300" x-text="name"></span>
+                    <span class="ml-auto text-[10px] text-zinc-600" x-text="ok ? 'hazır' : 'yok'"></span>
+                  </div>
+                </template>
+              </div>
+              <div class="mt-4 space-y-2.5" x-show="!tokens">
+                <div class="skeleton h-9 w-full"></div>
+                <div class="skeleton h-9 w-full"></div>
+                <div class="skeleton h-9 w-full"></div>
+              </div>
+              <div class="mt-4 rounded-lg border border-amber-400/15 bg-amber-400/[0.06] p-3 text-xs leading-relaxed text-amber-300/90" x-show="tokens?.missing?.length" x-cloak>
+                <span class="font-medium">Eksik:</span> <span class="font-mono" x-text="(tokens?.missing || []).join(', ')"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <p class="pt-4 text-center text-[11px] text-zinc-700">
+          Bu sayfa yalnızca video-worker üzerinde yerel çalışır; tünel yalnızca <span class="font-mono">GET /media/*</span> geçirir.
+        </p>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- ============ SİLME ONAY DİYALOGU ============ -->
+<div x-show="cleanupOpen" x-transition.opacity class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm" x-cloak @click.self="cleanupOpen = false" @keydown.escape.window="cleanupOpen = false">
+  <div class="card dialog-in w-full max-w-md border-white/[0.1] p-6" role="dialog" aria-modal="true" aria-labelledby="cleanup-title">
+    <div class="flex items-start gap-4">
+      <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-red-400/20 bg-red-400/10">
+        <i data-lucide="trash-2" class="h-5 w-5 text-red-400" aria-hidden="true"></i>
+      </div>
+      <div class="min-w-0">
+        <h3 id="cleanup-title" class="text-sm font-semibold">İşi sil ve temizle?</h3>
+        <p class="mt-0.5 text-xs text-zinc-500">Bu işlem geri alınamaz.</p>
+      </div>
+    </div>
+    <p class="mt-4 break-all rounded-lg border border-white/[0.06] bg-black/40 p-3 font-mono text-xs text-zinc-400" x-text="cleanupFilename"></p>
+    <p class="mt-3 text-xs leading-relaxed text-zinc-600">Video, split-screen kardeşi ve onay kaydı diskten silinir; iş tamamlanmış sayılır.</p>
+    <div class="mt-5 flex justify-end gap-2.5">
+      <button @click="cleanupOpen = false" class="btn-secondary">Vazgeç</button>
+      <button @click="cleanup()" class="btn h-9 bg-red-500 px-4 text-sm font-medium text-white hover:bg-red-400">Evet, sil</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ TOAST'LAR ============ -->
+<div class="fixed bottom-5 right-5 z-50 flex w-[380px] max-w-[calc(100vw-2.5rem)] flex-col gap-2.5" role="status" aria-live="polite">
+  <template x-for="t in toasts" :key="t.id">
+    <div class="toast-in flex items-start gap-3 rounded-xl border border-white/[0.09] bg-[#101014] p-4 shadow-2xl shadow-black/50">
+      <span class="mt-0.5 shrink-0">
+        <i data-lucide="check-circle-2" class="h-4 w-4 text-emerald-400" x-show="t.type === 'success'"></i>
+        <i data-lucide="x-circle" class="h-4 w-4 text-red-400" x-show="t.type === 'error'"></i>
+        <i data-lucide="alert-triangle" class="h-4 w-4 text-amber-400" x-show="t.type === 'warn'"></i>
+        <i data-lucide="info" class="h-4 w-4 text-sky-400" x-show="t.type === 'info'"></i>
+      </span>
+      <div class="min-w-0 flex-1">
+        <p class="text-[13px] font-medium leading-snug text-zinc-100" x-text="t.title"></p>
+        <p class="mt-0.5 break-words text-xs leading-relaxed text-zinc-500" x-show="t.detail" x-text="t.detail" x-cloak></p>
+      </div>
+      <button @click="dismiss(t.id)" class="btn-ghost h-5 w-5 shrink-0"><i data-lucide="x" class="h-3.5 w-3.5"></i></button>
+    </div>
+  </template>
+</div>
+
+<script>
+function studio() {
+  return {
+    // --- durum ---
+    now: Date.now(),
+    clock: '',
+    view: 'screening',
+    mobileNav: false,
+    health: null,
+    tokens: null,
+    pending: null,
+    pendingEmpty: true,
+    activeTab: 'split',
+    mediaError: false,
+    topicInput: '',
+    pitches: [],
+    pitchesLoading: false,
+    generating: false,
+    generateStart: null,
+    generateTopic: '',
+    publishing: false,
+    publishStart: null,
+    publishResult: null,
+    cleanupOpen: false,
+    analytics: null,
+    analyticsLoading: false,
+    toasts: [],
+    _tid: 0,
+    radar: { apiUp: false },
+
+    navItems: [
+      { id: 'screening', label: 'Screening Room', icon: 'monitor-play' },
+      { id: 'production', label: 'Production Deck', icon: 'sparkles' },
+      { id: 'analytics', label: 'Analiz', icon: 'bar-chart-3' },
+      { id: 'system', label: 'Sistem', icon: 'activity' },
+    ],
+
+    // --- yaşam döngüsü ---
+    async init() {
+      this.tick();
+      setInterval(() => this.tick(), 1000);
+      setInterval(() => this.refreshIcons(), 1500);
+      this.refreshRadar();
+      this.refreshPending();
+      setInterval(() => this.refreshRadar(), 10000);
+      setInterval(() => this.refreshPending(), 5000);
+    },
+
+    tick() {
+      this.now = Date.now();
+      this.clock = new Date(this.now).toLocaleTimeString('tr-TR');
+    },
+
+    refreshIcons() {
+      if (window.lucide && window.lucide.createIcons) {
+        try { window.lucide.createIcons(); } catch (e) { /* ikon yenilenmesi kritik değil */ }
+      }
+    },
+
+    // --- yardımcılar ---
+    sleep(ms) { return new Promise(r => setTimeout(r, ms)); },
+
+    async api(path, opts = {}) {
+      const res = await fetch(path, opts);
+      let body = null;
+      try { body = await res.json(); } catch (e) { body = null; }
+      if (!res.ok) {
+        let detail = res.status + ' ' + res.statusText;
+        if (body && body.detail) {
+          detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+        }
+        const err = new Error(detail);
+        err.status = res.status;
+        throw err;
+      }
+      return body;
+    },
+
+    toast(type, title, detail = '') {
+      const id = ++this._tid;
+      this.toasts.push({ id, type, title, detail });
+      if (this.toasts.length > 4) this.toasts.shift();
+      setTimeout(() => this.dismiss(id), 9000);
+    },
+
+    dismiss(id) { this.toasts = this.toasts.filter(t => t.id !== id); },
+
+    async copy(text, label) {
+      try {
+        await navigator.clipboard.writeText(text || '');
+        this.toast('success', 'Kopyalandı', label || '');
+      } catch (e) {
+        this.toast('error', 'Kopyalanamadı', 'Tarayıcı panosu izni gerekli');
+      }
+    },
+
+    fmtElapsed(start) {
+      if (!start) return '0:00';
+      const s = Math.max(0, Math.floor((this.now - start) / 1000));
+      const m = Math.floor(s / 60);
+      return m + ':' + String(s % 60).padStart(2, '0');
+    },
+
+    mediaUrl(filename) {
+      return '/media/' + encodeURIComponent(filename || '');
+    },
+
+    // --- türetilmiş ---
+    get currentView() {
+      return this.navItems.find(n => n.id === this.view) || this.navItems[0];
+    },
+    get isImage() { return (this.pending?.kind || 'video') === 'image'; },
+    get hasSplit() {
+      const p = this.pending;
+      return !this.isImage && !!p?.split_screen_filename && p.split_screen_filename !== p.video_filename;
+    },
+    get playerTabs() {
+      return [
+        { id: 'split', label: 'Split Screen' },
+        { id: 'main', label: 'Cinematic' },
+      ];
+    },
+    get activeSrc() {
+      const p = this.pending;
+      if (!p) return '';
+      if (this.activeTab === 'split') return p.split_screen_filename || p.video_filename;
+      return p.video_filename || p.split_screen_filename;
+    },
+    get shaShort() {
+      const s = this.pending?.video_sha256 || '';
+      return s ? s.slice(0, 16) + '…' : '';
+    },
+    get qualityBadges() {
+      const q = this.pending?.quality || {};
+      const out = [];
+      if (q.hook) out.push({ label: 'Hook hazır', tone: 'ok' });
+      else out.push({ label: 'Hook yok', tone: 'warn' });
+      if (q.bgm_silence) out.push({ label: 'BGM sessiz', tone: 'warn' });
+      if (q.review_required) out.push({ label: 'İnceleme gerekli', tone: 'warn' });
+      return out;
+    },
+    get cleanupFilename() {
+      const p = this.pending;
+      return p?.video_filename || p?.image_filename || '';
+    },
+
+    // --- veri akışları ---
+    async refreshRadar() {
+      try {
+        const h = await this.api('/health');
+        this.health = h;
+        this.radar.apiUp = true;
+      } catch (e) {
+        this.radar.apiUp = false;
+      }
+      try {
+        this.tokens = await this.api('/health/tokens');
+      } catch (e) { this.tokens = null; }
+    },
+
+    async refreshPending() {
+      let data = null;
+      try {
+        data = await this.api('/pending');
+      } catch (e) {
+        if (e.status === 404) { data = null; }
+        else { return; }
+      }
+      const prevId = this.pending?.job_id;
+      this.pending = data;
+      this.pendingEmpty = data === null;
+      if (data && data.job_id !== prevId) {
+        this.activeTab = 'split';
+        this.publishResult = null;
+        this.mediaError = false;
+      }
+    },
+
+    // --- aksiyonlar ---
+    async generate(topic) {
+      if (this.generating) return;
+      this.generating = true;
+      this.generateStart = Date.now();
+      this.generateTopic = topic || '';
+      try {
+        const body = this.generateTopic ? { topic: this.generateTopic } : {};
+        const res = await this.api('/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        this.toast('success', 'Üretim tamamlandı', res?.title || res?.topic || res?.job_id || '');
+        this.view = 'screening';
+        await this.refreshPending();
+      } catch (e) {
+        const tone = e.status === 409 ? 'warn' : 'error';
+        this.toast(tone, 'Üretim hatası (' + (e.status || '?') + ')', e.message);
+      } finally {
+        this.generating = false;
+        this.generateStart = null;
+        this.generateTopic = '';
+      }
+    },
+
+    async discover() {
+      if (this.pitchesLoading) return;
+      this.pitchesLoading = true;
+      this.pitches = [];
+      try {
+        const res = await this.api('/discover-ideas', { method: 'POST' });
+        this.pitches = res?.pitches || [];
+        if (!this.pitches.length) this.toast('info', 'Öneri yok', 'Fikir listesi boş döndü');
+      } catch (e) {
+        this.toast('error', 'Fikir keşfi hatası', e.message);
+      } finally {
+        this.pitchesLoading = false;
+      }
+    },
+
+    async publish() {
+      if (!this.pending || this.publishing) return;
+      this.publishing = true;
+      this.publishStart = Date.now();
+      this.publishResult = null;
+      try {
+        // Pending payload'ı olduğu gibi geri gönder — PublishRequest alan
+        // defaults'ları eksik anahtarları tolere eder, hash doğrulaması
+        // video_sha256 üzerinden sunucuda tekrar yapılır.
+        const res = await this.api('/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.pending),
+        });
+        this.publishResult = res;
+        const okPlatforms = (res?.results || []).filter(r => r.status === 'success').map(r => r.platform);
+        this.toast('success', 'Yayın tamamlandı', okPlatforms.length ? okPlatforms.join(', ') : 'Sonuçlar kayda yazıldı');
+        await this.refreshPending();
+      } catch (e) {
+        const tone = e.status === 409 || e.status === 422 ? 'warn' : 'error';
+        this.toast(tone, 'Yayın hatası (' + (e.status || '?') + ')', e.message);
+      } finally {
+        this.publishing = false;
+        this.publishStart = null;
+      }
+    },
+
+    async cleanup() {
+      if (!this.pending) return;
+      this.cleanupOpen = false;
+      const filename = this.cleanupFilename;
+      try {
+        await this.api('/cleanup/' + encodeURIComponent(filename), { method: 'DELETE' });
+        this.toast('success', 'Temizlendi', filename);
+        await this.refreshPending();
+      } catch (e) {
+        this.toast('error', 'Silme hatası', e.message);
+      }
+    },
+
+    async fetchAnalytics() {
+      if (this.analyticsLoading) return;
+      this.analyticsLoading = true;
+      try {
+        const res = await this.api('/analytics/weekly');
+        this.analytics = (res && res.report) || '(rapor boş döndü)';
+      } catch (e) {
+        this.toast('error', 'Analiz hatası', e.message);
+      } finally {
+        this.analyticsLoading = false;
+      }
+    },
+  };
+}
+</script>
+</body>
+</html>

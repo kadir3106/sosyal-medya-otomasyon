@@ -24,7 +24,31 @@ RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# TikTok web (Playwright) yolu OPT-IN. Neden varsayilan kapali: playwright +
+# Chromium imaji ~400 MB buyutuyor ve gunluk otomasyonun hicbir yerinde
+# gerekmiyor — resmi TikTok API (`app/publishers/tiktok.py`) yeterli.
+# Acmak icin:  docker compose build --build-arg INSTALL_BROWSER=1 video-worker
+ARG INSTALL_BROWSER=0
+# Kokoro-82M TTS (opt-in): torch ~2+ GB çekiyor; varsayılan kapalı.
+# Acmak icin: docker compose build --build-arg INSTALL_TTS=1 video-worker
+ARG INSTALL_TTS=0
+# faster-whisper altyazı zamanlaması (opt-in): ctranslate2 + araçlar.
+# Acmak icin: docker compose build --build-arg INSTALL_WHISPER=1 video-worker
+ARG INSTALL_WHISPER=0
+COPY requirements-browser.txt .
+COPY requirements-tts.txt .
+COPY requirements-whisper.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+    && if [ "$INSTALL_BROWSER" = "1" ]; then \
+        pip install --no-cache-dir -r requirements-browser.txt \
+        && playwright install --with-deps chromium; \
+    fi \
+    && if [ "$INSTALL_TTS" = "1" ]; then \
+        pip install --no-cache-dir -r requirements-tts.txt; \
+    fi \
+    && if [ "$INSTALL_WHISPER" = "1" ]; then \
+        pip install --no-cache-dir -r requirements-whisper.txt; \
+    fi
 
 COPY app ./app
 COPY data ./data

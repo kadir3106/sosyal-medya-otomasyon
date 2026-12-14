@@ -40,11 +40,13 @@ services:
       - VIDEO_SCHEDULE_HOUR=9
       - IMAGE_SCHEDULE_HOUR=12
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      # Primary model must be passed through — empty → script_gen DEFAULT_MODEL.
+      # airouter ids: groq/qwen/qwen3.8-27b, gemini-flash, smart, auto (not OpenRouter :free).
       - OPENROUTER_MODEL=${OPENROUTER_MODEL}
       - LLM_API_URL=${LLM_API_URL}
       - VIDEO_LANG=${VIDEO_LANG}
       - VIDEO_VOICE=${VIDEO_VOICE}
-      - VIDEO_VOICE_RATE=${VIDEO_VOICE_RATE:-+12%}
+      - VIDEO_VOICE_RATE=${VIDEO_VOICE_RATE:-+4%}
       - BGM_DIR=${BGM_DIR:-/data/media/audio/bgm}
       - IMAGE_BRAND_NAME=${IMAGE_BRAND_NAME}
       - IMAGE_ACCENT=${IMAGE_ACCENT}
@@ -56,6 +58,9 @@ services:
       - LINKEDIN_REFRESH_TOKEN=${LINKEDIN_REFRESH_TOKEN}
       - LINKEDIN_AUTHOR_URN=${LINKEDIN_AUTHOR_URN}
       - PEXELS_API_KEY=${PEXELS_API_KEY}
+      - PIXABAY_API_KEY=${PIXABAY_API_KEY}
+      - ENABLE_MIXKIT_STOCK=${ENABLE_MIXKIT_STOCK:-true}
+      - SAFE_DOWNLOAD_ALLOW_FAKE_IP=${SAFE_DOWNLOAD_ALLOW_FAKE_IP:-false}
       - YOUTUBE_CLIENT_ID=${YOUTUBE_CLIENT_ID}
       - YOUTUBE_CLIENT_SECRET=${YOUTUBE_CLIENT_SECRET}
       - YOUTUBE_REFRESH_TOKEN=${YOUTUBE_REFRESH_TOKEN}
@@ -63,6 +68,13 @@ services:
       - TIKTOK_CLIENT_KEY=${TIKTOK_CLIENT_KEY}
       - TIKTOK_CLIENT_SECRET=${TIKTOK_CLIENT_SECRET}
       - TIKTOK_AUDITED=${TIKTOK_AUDITED}
+      # TikTok web (Playwright) yolu. Oturum cookie'leri imaja gomulemez, bu
+      # yuzden kalici volume'a baglaniyor; kod bu yolu TIKTOK_SESSION_DIR'den
+      # okur. Oturumu aktarmak/dogrulamak icin:
+      #   python scripts/refresh_tiktok_session.py --upload | --verify
+      # `playwright` ana requirements.txt'te DEGIL (imaji ~400 MB buyutuyor);
+      # isteyen `browser` build target'i ile acar — bkz. video-worker/Dockerfile.
+      - TIKTOK_SESSION_DIR=/data/tiktok-session
       - META_IG_USER_ID=${META_IG_USER_ID}
       - META_PAGE_ID=${META_PAGE_ID}
       - META_PAGE_ACCESS_TOKEN=${META_PAGE_ACCESS_TOKEN}
@@ -74,18 +86,76 @@ services:
       - PINTEREST_BOARD_ID=${PINTEREST_BOARD_ID}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID}
-      - VISUAL_ENGINE=${VISUAL_ENGINE:-hybrid}
+      # Default: stock video + light Ken Burns. Opt-in AI: flux_kenburns|hybrid|kling
+      - VISUAL_ENGINE=${VISUAL_ENGINE:-stock}
+      # AI Director default OFF — legacy path unchanged. Model routing = AI router (LLM_API_URL).
+      - DIRECTOR_ENABLED=${DIRECTOR_ENABLED:-false}
+      # Documentary Engine V2 — Stage A infrastructure only; default OFF (no behavioral change).
+      - DOCUMENTARY_ENGINE_V2=${DOCUMENTARY_ENGINE_V2:-false}
+      - DIRECTOR_AI_IMAGE_MAX=${DIRECTOR_AI_IMAGE_MAX:-2}
+      - DIRECTOR_RELEVANCE_MIN=${DIRECTOR_RELEVANCE_MIN:-0.2}
       - FAL_KEY=${FAL_KEY}
-      - KLING_MAX_SCENES=${KLING_MAX_SCENES:-3}
+      - ALLOW_STOCK_FALLBACK=${ALLOW_STOCK_FALLBACK:-true}
+      - KLING_MAX_SCENES=${KLING_MAX_SCENES:-1}
       - ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY}
       - ELEVENLABS_VOICE_ID=${ELEVENLABS_VOICE_ID}
+      # TTS sağlayıcısı: auto (ElevenLabs varsa o, yoksa edge-tts) | kokoro
+      # (opt-in: build --build-arg INSTALL_TTS=1; yalnız VIDEO_LANG=en).
+      - TTS_PROVIDER=${TTS_PROVIDER:-auto}
+      - KOKORO_VOICE=${KOKORO_VOICE:-am_michael}
+      # Altyazı zamanlaması: tts (varsayılan) | whisper (opt-in build).
+      - SUBTITLE_PROVIDER=${SUBTITLE_PROVIDER:-tts}
+      - WHISPER_MODEL=${WHISPER_MODEL:-large-v3-turbo}
+      - ELEVENLABS_STABILITY=${ELEVENLABS_STABILITY}
+      - ELEVENLABS_SIMILARITY=${ELEVENLABS_SIMILARITY}
+      - ELEVENLABS_STYLE=${ELEVENLABS_STYLE}
+      # Stage D.1 VisualVerifier (V2 kapalıyken etkisiz; anahtar yoksa mock kalır).
+      - GROQ_API_KEY=${GROQ_API_KEY}
+      # Stock yolundaki görsel-alaka kapısı (app/stock_gate.py). Default OFF:
+      # açmak için VISUAL_VERIFIER_ENABLED=true + GROQ_API_KEY yeterli.
+      - VISUAL_VERIFIER_ENABLED=${VISUAL_VERIFIER_ENABLED:-false}
+      - VISUAL_VERIFIER_TRANSPORT=${VISUAL_VERIFIER_TRANSPORT:-auto}
+      - VISUAL_VERIFIER_PROVIDER=${VISUAL_VERIFIER_PROVIDER:-mock}
+      - VISUAL_VERIFIER_MODEL=${VISUAL_VERIFIER_MODEL}
+      - VISUAL_VERIFIER_FALLBACK_PROVIDER=${VISUAL_VERIFIER_FALLBACK_PROVIDER}
+      - VISUAL_VERIFIER_TIMEOUT=${VISUAL_VERIFIER_TIMEOUT:-45}
+      - VISUAL_VERIFIER_MAX_CANDIDATES=${VISUAL_VERIFIER_MAX_CANDIDATES:-5}
+      - VISUAL_VERIFIER_MAX_FRAMES=${VISUAL_VERIFIER_MAX_FRAMES:-7}
+      - VISUAL_VERIFIER_CACHE=${VISUAL_VERIFIER_CACHE:-true}
+      # Stage E/F bütçeleri — .env'de ayarlanabilir olmalı, kodda sabit değil.
+      - RECOVERY_MAX_ATTEMPTS_PER_BEAT=${RECOVERY_MAX_ATTEMPTS_PER_BEAT:-3}
+      - RECOVERY_MAX_AI_GENERATION_CALLS=${RECOVERY_MAX_AI_GENERATION_CALLS:-1}
+      - MAX_EXTRA_VLM_CALLS=${MAX_EXTRA_VLM_CALLS:-12}
+      - MAX_FINAL_REPAIR_PASSES=${MAX_FINAL_REPAIR_PASSES:-2}
+      - STAGE_F_RUN=${STAGE_F_RUN:-false}
+      - FINAL_CRITIC_ENABLED=${FINAL_CRITIC_ENABLED:-true}
+      # Rollback anahtarları: hepsi varsayılanla üretimle uyumlu, .env'den kapatılabilir.
+      - PUBLISH_RECOVERY_ENABLED=${PUBLISH_RECOVERY_ENABLED:-true}
+      - PUBLISH_RECOVERY_INTERVAL_SECONDS=${PUBLISH_RECOVERY_INTERVAL_SECONDS:-300}
+      - PUBLISH_RECOVERY_MAX_ATTEMPTS=${PUBLISH_RECOVERY_MAX_ATTEMPTS:-6}
+      - PHASE3_AUDIO_ENABLED=${PHASE3_AUDIO_ENABLED:-true}
+      - PHASE3_CAPTIONS_ENABLED=${PHASE3_CAPTIONS_ENABLED:-true}
+      - PHASE3_MUSIC_ENABLED=${PHASE3_MUSIC_ENABLED:-true}
+      - PHASE3_RETENTION_ENABLED=${PHASE3_RETENTION_ENABLED:-true}
+      - PHASE3_HOOK_TITLE_ENABLED=${PHASE3_HOOK_TITLE_ENABLED:-false}
+      - TIKTOK_TOKEN_PATH=${TIKTOK_TOKEN_PATH:-/data/tiktok-token/token.json}
+      - GENERATED_VIDEO_PROVIDER=${GENERATED_VIDEO_PROVIDER:-mock}
+      - GROQ_API_URL=${GROQ_API_URL:-https://api.groq.com/openai/v1/chat/completions}
+      - STAGE_E_LIVE_GENERATION=${STAGE_E_LIVE_GENERATION:-false}
+      - RECOVERY_MAX_GENERATION_COST_PER_VIDEO=${RECOVERY_MAX_GENERATION_COST_PER_VIDEO:-0.50}
+      - RECOVERY_MAX_GENERATION_COST_PER_BEAT=${RECOVERY_MAX_GENERATION_COST_PER_BEAT:-0.25}
+      - RECOVERY_MAX_MOTION_GRAPHIC_RENDERS=${RECOVERY_MAX_MOTION_GRAPHIC_RENDERS:-4}
+      - MAX_REPAIRS_PER_BEAT=${MAX_REPAIRS_PER_BEAT:-1}
+      - MAX_EXTRA_GENERATION_COST=${MAX_EXTRA_GENERATION_COST:-0.25}
+      - VISUAL_VERIFIER_PROMPT_VERSION=${VISUAL_VERIFIER_PROMPT_VERSION:-visual-verifier-v1}
       - VIDEO_FORMAT=${VIDEO_FORMAT:-cinematic}
       - CINEMATIC_GRADE=${CINEMATIC_GRADE:-true}
       - ENABLE_SFX=${ENABLE_SFX:-true}
       - ENABLE_SUBTITLE_EMOJIS=${ENABLE_SUBTITLE_EMOJIS:-false}
       - ENABLE_ANALYTICS_MEMORY=${ENABLE_ANALYTICS_MEMORY:-false}
       - OPENROUTER_MODEL_SECONDARY=${OPENROUTER_MODEL_SECONDARY}
-      - OPENROUTER_MODEL_FALLBACK=${OPENROUTER_MODEL_FALLBACK:-google/gemma-4-31b-it:free}
+      # airouter-safe default (not OpenRouter google/gemma-*:free — that 400s on airouter)
+      - OPENROUTER_MODEL_FALLBACK=${OPENROUTER_MODEL_FALLBACK:-gemini-flash}
       # Niche lock: dark wealth EN pool; TR path stays separate.
       - TOPICS_PATH=${TOPICS_PATH:-/app/data/topics_dark_wealth.json}
       - TOPICS_PATH_TR=${TOPICS_PATH_TR:-/app/data/video_topics_tr.json}
@@ -99,7 +169,12 @@ services:
       - shared-media:/data/media
       - tunnel-logs:/tunnel-logs
       - tiktok-token:/data/tiktok-token
+      # TikTok web oturumu (Playwright user_data_dir). Cookie'ler sirdir: imaja
+      # gomulmez, repoya commit edilmez (.gitignore + .dockerignore). Kalici
+      # volume'da tutulur ve TIKTOK_SESSION_DIR ile koda bildirilir.
+      - tiktok-session:/data/tiktok-session
     healthcheck:
+
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 30s
       timeout: 5s
@@ -145,3 +220,4 @@ volumes:
   shared-media:
   tunnel-logs:
   tiktok-token:
+  tiktok-session:

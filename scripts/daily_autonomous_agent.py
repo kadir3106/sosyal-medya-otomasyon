@@ -30,7 +30,40 @@ from app.telegram_bot import send_message
 from app.topics import release_topic, select_next_topic
 
 
-async def execute_daily_run(use_trend: bool = False):
+def record_publish_results(
+    media_dir,
+    *,
+    job_id: str,
+    topic: str,
+    title: str,
+    hook: str,
+    results: list[tuple[str, dict]],
+) -> None:
+    from app.publish_log import append_publish_log, build_publish_entry
+
+    normalized = []
+    for platform, res in results:
+        if isinstance(res, dict):
+            normalized.append({**res, "platform": res.get("platform") or platform})
+    entry = build_publish_entry(
+        job_id=job_id,
+        title=title,
+        kind="video",
+        results=normalized,
+        topic=topic,
+        hook=hook,
+    )
+    append_publish_log(str(Path(media_dir) / "published_log.json"), entry)
+
+
+async def execute_daily_run(use_trend: bool = False, director_mode: bool = False):
+    """Bir üretim+yayın turu.
+
+    `director_mode` CLI'dan (`--director`) geliyordu ama imzada yoktu: ruff'ın
+    F821'i yakaladı, çalıştırınca doğrulandı — `--director` her seferinde
+    `TypeError: unexpected keyword argument` ile çöküyordu. Parametre eklenerek
+    düzeltildi; aşağıdaki `if director_mode` dalı artık gerçekten erişilebilir.
+    """
     print("\n" + "=" * 60)
     print(f"🚀 OTONOM YAYIN MOTORU BAŞLADI: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("=" * 60)
@@ -93,8 +126,19 @@ async def execute_daily_run(use_trend: bool = False):
         print(f"💬 Sabitlenmiş Yorum Kancası: {pinned_comment}")
     
     # İsteğe bağlı: Telegram Yönetmen Modu (Yayın Öncesi Önizleme & Onay Butonları)
+    #
+    # `approved`: operatörün Telegram'dan verdiği AÇIK onay. Aşağıdaki yayın
+    # kapısı bunu yetki sayıyor. Önceden saymıyordu ve şu çelişki doğuyordu:
+    # operatör "🚀 Hemen Tüm Kanallara Yayınla" butonuna basıyor, kod "Onay
+    # Alındı" mesajını gönderiyor, sonra env kapısı yayını yine de engelliyordu.
+    # Yani `--director` akışı hiçbir koşulda yayın yapamıyordu.
+    approved = False
+    # Tam otonom yayın yetkisi. Fonksiyon başında bir kez okunuyor ki onay
+    # mesajı ile yayın kapısı aynı değere baksın — ikisi çelişirse operatöre
+    # yanlış bilgi verilir.
+    autonomous_publish = os.environ.get("ALLOW_AUTONOMOUS_PUBLISH", "").lower() == "true"
     if director_mode and config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID:
-        from app.telegram_bot import send_message, get_updates, answer_callback_query
+        from app.telegram_bot import answer_callback_query, get_updates
         print("\n📲 [Yönetmen Modu] Telegram'a onay ve önizleme gönderiliyor...")
         reply_markup = {
             "inline_keyboard": [
@@ -112,8 +156,15 @@ async def execute_daily_run(use_trend: bool = False):
         )
         send_message(config.TELEGRAM_BOT_TOKEN, config.TELEGRAM_CHAT_ID, dir_caption, reply_markup=reply_markup)
 
-        print("⏳ Telegram'dan onay bekleniyor (Maksimum 3 dakika, yanıt gelmezse otomatik yayınlanır)...")
-        approved = False
+        # Mesaj operatöre ne olacağını DOĞRU söylemeli: "yanıt gelmezse otomatik
+        # yayınlanır" yalnızca tam otonom mod açıkken doğru. Bayrak kapalıyken
+        # zaman aşımı yayın DEĞİL, taslak demek.
+        timeout_note = (
+            "yanıt gelmezse otomatik yayınlanır"
+            if autonomous_publish
+            else "yanıt gelmezse video yayınlanmadan taslak olarak kalır"
+        )
+        print(f"⏳ Telegram'dan onay bekleniyor (Maksimum 3 dakika, {timeout_note})...")
         start_wait = time.time()
         offset = 0
         while time.time() - start_wait < 180:
@@ -140,11 +191,28 @@ async def execute_daily_run(use_trend: bool = False):
                 break
 
         if not approved:
-            print("⏱️ Zaman aşımı: Yanıt gelmedi, otonom yayına devam ediliyor.")
+            print("⏱️ Zaman aşımı: Telegram'dan yanıt gelmedi.")
+
+    # İki bağımsız yetki var, biri yeterli:
+    #   1. `approved`  → operatör Telegram'da "Yayınla"ya bastı (insan onayı).
+    #   2. env bayrağı → tam otonom yayın bilinçli olarak açıldı (makine onayı).
+    # Hiçbiri yoksa video üretilir ama yayınlanmaz. `--director` ile çalışırken
+    # onay/iptal düğmeleri hâlâ işler: iptal dalı bu kapıdan önce `return` eder,
+    # yani açık bir "İptal" her zaman kazanır.
+    # shortcut: platform bazlı politika yok — onaylar ContentJob'a taşınınca yükselt.
+    if not (approved or autonomous_publish):
+        print(
+            "🔒 Yayın yetkisi yok — video üretildi ama YAYINLANMADI.\n"
+            "   • İnsan onayı için: --director ile çalıştırın (Telegram onay butonları).\n"
+            "   • Tam otonom için: ALLOW_AUTONOMOUS_PUBLISH=true\n"
+            "   • Elle yayın için: /publish onay akışını kullanın."
+        )
+        return None
 
     # 2. Çoklu Platform Yayınlama (YouTube Shorts öncelikli)
     print("\n📺 [2/3] Sosyal Medya Kanallarına Yayınlanıyor...")
     platforms_status = []
+    publish_results: list[tuple[str, dict]] = []
     
     # YouTube Shorts (Ana Kanal - Sinematik Hollywood formatı)
     yt_res = upload_to_youtube(
@@ -161,6 +229,7 @@ async def execute_daily_run(use_trend: bool = False):
     )
     video_id = yt_res.get("video_id")
     video_url = yt_res.get("url") or f"https://youtube.com/shorts/{video_id}"
+    publish_results.append(("youtube", yt_res))
     print(f"✅ YouTube Yanıtı: {yt_res.get('status')} | URL: {video_url}")
     platforms_status.append(f"🔴 *YouTube Shorts:* {'Yayında (Public) ✅' if yt_res.get('status') == 'success' else 'Hata ❌'}\n   🔗 {video_url}")
     
@@ -175,6 +244,7 @@ async def execute_daily_run(use_trend: bool = False):
                 page_access_token=config.META_PAGE_ACCESS_TOKEN,
                 tunnel_log_path=config.TUNNEL_LOG_PATH,
             )
+            publish_results.append(("instagram", ig_res))
             if ig_res.get("status") == "success":
                 print(f"✅ Instagram Reels: Yayında (ID: {ig_res.get('media_id')})")
                 platforms_status.append(f"📸 *Instagram Reels:* Yayında ✅")
@@ -194,6 +264,7 @@ async def execute_daily_run(use_trend: bool = False):
                 page_id=config.META_PAGE_ID,
                 page_access_token=config.META_PAGE_ACCESS_TOKEN,
             )
+            publish_results.append(("facebook", fb_res))
             if fb_res.get("status") == "success":
                 print(f"✅ Facebook Reels: Yayında (ID: {fb_res.get('video_id')})")
                 platforms_status.append(f"📘 *Facebook Reels:* Yayında ✅")
@@ -220,6 +291,7 @@ async def execute_daily_run(use_trend: bool = False):
                 token_path=str(tiktok_token_path),
                 audited=config.TIKTOK_AUDITED,
             )
+            publish_results.append(("tiktok", tt_res))
             if tt_res.get("status") == "success":
                 print(f"✅ TikTok (API): Yayında")
                 platforms_status.append(f"🎵 *TikTok:* Yayında ✅")
@@ -230,25 +302,58 @@ async def execute_daily_run(use_trend: bool = False):
 
     # 2. Resmi API yoksa veya başarısız olduysa Web Tarayıcı Otomasyonunu dene (Split-Screen)
     if not any("TikTok" in s and "Yayında" in s for s in platforms_status):
+        # 1. playwright imajda YOK  -> modül import edilir ama yükleme açık mesajla döner
+        # 2. oturum yok             -> beklenen durum, atlanır
+        # 3. yükleme başarısız      -> gerçek hata
+        # `tiktok_browser` playwright'i tembel import ettiği için modül artık her
+        # ortamda import edilebilir; eksiklik yükleme çağrısında ortaya çıkar.
+        # Oturum dizini `video-output/` altında ve konteynerde TIKTOK_SESSION_DIR
+        # ile ayrı bir volume'a bağlanıyor — cookie'ler imaja gömülmüyor.
+        # Artık üç durum ayrı ayrı raporlanıyor.
         try:
-            from app.publishers.tiktok_browser import has_active_tiktok_session, upload_via_tiktok_browser
-            if has_active_tiktok_session():
-                print("🌐 TikTok: Web tarayıcı oturumuyla (Split-Screen ASMR) yükleniyor...")
-                tb_res = await asyncio.to_thread(
-                    upload_via_tiktok_browser,
-                    video_path=split_video_path,
-                    title=title,
-                    tags=tags,
-                    headless=True,
+            from app.publishers.tiktok_browser import (
+                PLAYWRIGHT_MISSING,
+                has_active_tiktok_session,
+                upload_via_tiktok_browser,
+            )
+        except ImportError as mie:
+            # Modül import'u yalnızca paket yolu bozuksa düşer (playwright artık
+            # tembel). Yine de savunma amaçlı: tur asla düşmemeli.
+            print(f"⚠️ TikTok web yolu KULLANILAMIYOR: {mie}")
+            platforms_status.append("🎵 *TikTok:* ⚠️ Yayın yok (web modülü yok)")
+        else:
+            if not has_active_tiktok_session():
+                print(
+                    "ℹ️ TikTok web oturumu yok — tarayıcı yolu atlanıyor. "
+                    "Resmi API de yapılandırılmamışsa TikTok'a yayın yapılmaz."
                 )
-                if tb_res.get("status") == "success":
-                    print(f"✅ TikTok (Web): Yayında")
-                    platforms_status.append(f"🎵 *TikTok:* Yayında (Web) ✅")
-                else:
-                    print(f"⚠️ TikTok Web Uyarısı: {tb_res.get('error')}")
-                    platforms_status.append(f"🎵 *TikTok:* ⚠️ {tb_res.get('error', '')[:40]}")
-        except Exception as tbe:
-            print(f"⚠️ TikTok Web Hatası: {tbe}")
+                platforms_status.append("🎵 *TikTok:* ⚠️ Yayın yok (oturum yok)")
+            else:
+                try:
+                    print("🌐 TikTok: Web tarayıcı oturumuyla (Split-Screen ASMR) yükleniyor...")
+                    tb_res = await asyncio.to_thread(
+                        upload_via_tiktok_browser,
+                        video_path=split_video_path,
+                        title=title,
+                        tags=tags,
+                        headless=True,
+                    )
+                    publish_results.append(("tiktok", tb_res))
+                    if tb_res.get("status") == "success":
+                        print(f"✅ TikTok (Web): Yayında")
+                        platforms_status.append(f"🎵 *TikTok:* Yayında (Web) ✅")
+                    elif tb_res.get("error") == PLAYWRIGHT_MISSING:
+                        # Oturum var ama playwright yok: yapılandırma sorunu.
+                        print(f"⚠️ {PLAYWRIGHT_MISSING}")
+                        platforms_status.append(
+                            "🎵 *TikTok:* ⚠️ Yayın yok (playwright imajda kurulu değil)"
+                        )
+                    else:
+                        print(f"⚠️ TikTok Web Uyarısı: {tb_res.get('error')}")
+                        platforms_status.append(f"🎵 *TikTok:* ⚠️ {tb_res.get('error', '')[:40]}")
+                except Exception as tbe:
+                    print(f"⚠️ TikTok Web Hatası: {tbe}")
+                    platforms_status.append("🎵 *TikTok:* ⚠️ Web yüklemesi başarısız")
 
     # Meta Threads
     if config.THREADS_USER_ID and config.THREADS_ACCESS_TOKEN:
@@ -261,6 +366,7 @@ async def execute_daily_run(use_trend: bool = False):
                 access_token=config.THREADS_ACCESS_TOKEN,
                 tunnel_log_path=config.TUNNEL_LOG_PATH,
             )
+            publish_results.append(("threads", threads_res))
             if threads_res.get("status") == "success":
                 print(f"✅ Threads: Yayında (ID: {threads_res.get('post_id')})")
                 platforms_status.append(f"🧵 *Threads:* Yayında ✅")
@@ -281,6 +387,7 @@ async def execute_daily_run(use_trend: bool = False):
                 client_secret=config.X_CLIENT_SECRET,
                 refresh_token=config.X_REFRESH_TOKEN,
             )
+            publish_results.append(("x", x_res))
             if x_res.get("status") == "success":
                 print(f"✅ X (Video): Yayında (Tweet: {x_res.get('tweet_id')})")
                 platforms_status.append(f"🐦 *X (Video):* Yayında ✅")
@@ -303,6 +410,7 @@ async def execute_daily_run(use_trend: bool = False):
                 refresh_token=config.PINTEREST_REFRESH_TOKEN,
                 board_id=config.PINTEREST_BOARD_ID,
             )
+            publish_results.append(("pinterest", pin_res))
             if pin_res.get("status") == "success":
                 print(f"✅ Pinterest: Yayında (Pin: {pin_res.get('pin_id')})")
                 platforms_status.append(f"📌 *Pinterest Video Pin:* Yayında ✅")
@@ -311,6 +419,20 @@ async def execute_daily_run(use_trend: bool = False):
                 platforms_status.append(f"📌 *Pinterest Video Pin:* ⚠️ {pin_res.get('error', '')[:40]}")
         except Exception as pe:
             print(f"⚠️ Pinterest Hatası: {pe}")
+
+    quality = res.get("quality") if isinstance(res.get("quality"), dict) else {}
+    hook = str(pinned_comment or quality.get("hook") or "").strip()
+    try:
+        record_publish_results(
+            media_dir,
+            job_id=job_id,
+            topic=topic,
+            title=title,
+            hook=hook,
+            results=publish_results,
+        )
+    except Exception as log_err:
+        print(f"Uyarı: yayın kaydı yazılamadı (analitik geri besleme): {log_err}")
 
     # 3. Telegram Bildirimi
     print("\n📱 [3/3] Telegram Bildirimi Gönderiliyor...")
